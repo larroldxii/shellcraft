@@ -1,6 +1,7 @@
 // Self-test: run when the app starts with SHELLCRAFT_SELFTEST=<folder> (holding photo.jpg and sticker.png).
 // Drives the page the way a person would - controls, pointer events on the preview, exports, saving
-// and reopening - and logs PASS / FAIL lines through the `log` command. Writes its files into <folder>/out.
+// and reopening, pictures from web links - and logs PASS / FAIL lines through the `log` command. Writes its files into
+// <folder>/out. The link checks need the internet (their test pictures are in the GitHub repo).
 
 import { S, canon, commit, currentLayer, invoke, isDirty } from './state.js';
 import { fitPlacement, pieceArea } from './geo.js';
@@ -198,6 +199,63 @@ export async function run(dir, api) {
     } else {
       ok(!old.err && S.doc.stacks.panel.length === 2 && S.doc.stacks.wheel.length === 1 && S.doc.stacks.button.length === 1, 'Python v4 project opens', old.err || '');
     }
+
+    // ---- pictures from web links (needs the internet; the test pictures are in the GitHub repo)
+    document.querySelector('#modal:not(.hidden) #modalButtons button')?.click(); // the "missing" message on Android
+    await wait(200);
+    const RAW = 'https://raw.githubusercontent.com/larroldxii/shellcraft/main/tests/reference';
+    const total = () => ['panel', 'wheel', 'button'].reduce((n, k) => n + S.doc.stacks[k].length, 0);
+    const lastErr = () => [...document.querySelectorAll('.toast.error .toast-text')].pop()?.textContent || '';
+    const top = () => { const st = S.doc.stacks[S.active]; return st[st.length - 1]; };
+    api.setActivePiece('panel');
+    // The Link dialog, with a picture's own address (Enter adds it).
+    let n0 = total(), e1 = S.errors || 0;
+    t0 = Date.now();
+    const asking = api.askLink();
+    ok(!$('modal').classList.contains('hidden') && document.activeElement === $('linkField'), 'Link opens the link dialog, ready to paste');
+    $('linkField').value = `${RAW}/photo.jpg`;
+    $('linkField').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const got = await asking;
+    ok(!!got && got.width === 1800 && got.height === 1200 && total() === n0 + 1 && top().image === got.id && (S.errors || 0) === e1,
+      'picture link downloaded and added', got ? `${got.name}, ${got.width}x${got.height}, ${Date.now() - t0} ms` : lastErr());
+    // Ctrl+V with a web page's address: the page's own picture (GitHub's preview card, 1200 px wide).
+    const paste = (data) => {
+      const dt = new DataTransfer();
+      for (const [k, v] of Object.entries(data)) dt.setData(k, v);
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    };
+    n0 = total(); e1 = S.errors || 0;
+    paste({ 'text/plain': 'https://github.com/larroldxii/shellcraft' });
+    await waitFor(() => $('busy').classList.contains('hidden') && (total() > n0 || (S.errors || 0) > e1), 120000, 'the pasted page link');
+    const pageImg = S.images.get(top().image);
+    ok(total() === n0 + 1 && pageImg?.width === 1200 && /shellcraft/i.test(top().name), 'pasted page link adds the page\'s picture',
+      (S.errors || 0) > e1 ? lastErr() : `${top().name}, ${pageImg?.width}x${pageImg?.height}`);
+    // A picture dragged out of a web page: its own address (here a data: picture) wins over the page link.
+    const pc = document.createElement('canvas');
+    pc.width = 64; pc.height = 48;
+    pc.getContext('2d').fillStyle = '#e53';
+    pc.getContext('2d').fillRect(0, 0, 64, 48);
+    const dt = new DataTransfer();
+    dt.setData('text/html', `<a href="https://example.com/post"><img src="${pc.toDataURL('image/png')}"></a>`);
+    dt.setData('text/uri-list', 'https://example.com/post');
+    n0 = total(); e1 = S.errors || 0;
+    const rr = cv.getBoundingClientRect();
+    cv.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, clientX: rr.left + rr.width / 2, clientY: rr.top + rr.height / 3, bubbles: true, cancelable: true }));
+    await waitFor(() => $('busy').classList.contains('hidden') && (total() > n0 || (S.errors || 0) > e1), 30000, 'the dropped picture');
+    const dropImg = S.images.get(top().image);
+    ok(total() === n0 + 1 && dropImg?.width === 64 && dropImg?.height === 48, 'picture dragged from a web page is added', (S.errors || 0) > e1 ? lastErr() : '');
+    // A page with no picture is refused with a message, and nothing is added.
+    n0 = total(); e1 = S.errors || 0;
+    const asking2 = api.askLink();
+    $('linkField').value = 'https://example.com';
+    document.querySelector('#modalButtons .primary').click();
+    const none = await asking2;
+    ok(!none && total() === n0 && (S.errors || 0) === e1 + 1 && /doesn.t name a picture/.test(lastErr()), 'a page without a picture is refused', lastErr());
+    // Pasting plain words does nothing.
+    n0 = total(); e1 = S.errors || 0;
+    paste({ 'text/plain': 'just some words' });
+    await wait(300);
+    ok(total() === n0 && (S.errors || 0) === e1 && $('busy').classList.contains('hidden'), 'pasting plain text is ignored');
 
     // End on the saved design (for a screenshot), with the "missing" message closed.
     document.querySelector('#modalButtons button')?.click();

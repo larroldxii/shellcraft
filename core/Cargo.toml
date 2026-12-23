@@ -1,6 +1,8 @@
 [package]
 name = "shellcraft-core"
-version = "0.1.0"
+version = "0.1.1"
+license = "MIT"
+repository = "https://github.com/larroldxii/shellcraft"
 edition = "2021"
 description = "Cut geometry, layout and print/PNG/SVG export for Shellcraft"
 publish = false

@@ -3636,7 +3636,7 @@ dependencies = [
 
 [[package]]
 name = "shellcraft"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rfd",
@@ -3649,7 +3649,7 @@ dependencies = [
 
 [[package]]
 name = "shellcraft-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

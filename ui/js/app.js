@@ -34,6 +34,7 @@ async function boot() {
     changed: () => { syncPosition(); preview.request(); },
     commit: () => commit(),
     dropFiles: (files, key, at) => dropFiles(files, key, at),
+    dropLink: (dt, key, at) => dropLink(dt, key, at),
     fill: () => positionAction('cover'),
     viewChanged: () => { $('zoomFit').textContent = `${Math.round(preview.zoom * 100)}%`; },
   });
@@ -49,6 +50,7 @@ async function boot() {
     const api = {
       addLayer, addImagePath: (p) => invoke('add_image_path', { path: p }), doExport, saveProject, applyOpened, positionAction,
       doUndo, deleteLayer, duplicateLayer, moveLayer, refreshLayout, syncAll, setActivePiece, okToDiscard, isDirty, cutOut,
+      addLink, askLink,
       get preview() { return preview; },
     };
     return (await import('./selftest.js')).run(test, api);
@@ -135,7 +137,7 @@ function buildStaticControls() {
     <div class="geo-sec"><div class="hint"><b>${esc(sec.title)}</b></div>
     ${sec.items.map((f) => `<label class="row" title="${esc(f.tip)}">${esc(f.label)} <span class="unit"><input type="number" step="0.1" data-geo="${f.name}"><i>mm</i></span></label>`).join('')}
     </div>`).join('');
-  $('emptySub').textContent = S.android ? 'Tap below to pick pictures' : 'Drop pictures here, or';
+  $('emptySub').textContent = S.android ? 'Tap below to pick pictures' : 'Drop pictures or web links here, paste one with Ctrl+V, or';
   $('posHint').textContent = S.android
     ? 'Tap a picture to select it. Drag to move it; use two fingers to zoom and rotate it.'
     : 'Click a picture to select it · drag to move · scroll to zoom (Shift = fine) · Ctrl+scroll to rotate · arrow keys nudge · double-click to fill';
@@ -341,6 +343,94 @@ function dropFiles(files, key, at) {
   addImageFiles(files, key, at);
 }
 
+/** Text that is (probably) a picture link: a web address, a data: picture, or (Windows) a file path. */
+function looksLikeLink(text) {
+  const t = text.trim().replace(/^["'<]+|[">']+$/g, '');
+  if (!t || t.length > 20_000_000 || /\s/.test(t.split(/\r?\n/)[0].trim())) return false;
+  return /^(https?:\/\/|data:image\/|www\.)/i.test(t) || (!S.android && /^([a-z]:\\|\\\\|file:)/i.test(t));
+}
+
+/** Download the picture a link points to and add it as a new layer of piece `key`. */
+async function addLink(link, key = S.active, at = null) {
+  busy(true, 'Downloading the picture…');
+  try {
+    const info = await invoke('add_image_url', { url: link });
+    await addLayer(info, key, at);
+    await refreshLayout();
+    syncAll();
+    preview.request();
+    commit();
+    toast(`Added ${info.name} to the ${PIECE_NAMES[key].toLowerCase()}.`);
+    return info;
+  } catch (e) {
+    toast(`Couldn't add that link: ${e}`, { error: true });
+    return null;
+  } finally {
+    busy(false);
+  }
+}
+
+/** Ask for a link, then add its picture. */
+async function askLink() {
+  const tip = S.android
+    ? 'In your browser, long-press a picture and copy its link, or copy the address of the page it\'s on.'
+    : 'In your browser, right-click a picture › <b>Copy image address</b>, or copy the address of the page it\'s on. You can also paste a link or a copied picture anywhere with <kbd>Ctrl+V</kbd>, or drag a picture from a web page onto the preview.';
+  const answer = ask('Add a picture from a link',
+    `<input class="link-field" id="linkField" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://…">
+    <p class="hint">${tip} The picture is downloaded once and kept in the project.</p>`,
+    [['cancel', 'Cancel'], ['add', 'Add', 'primary']]);
+  const field = $('linkField');
+  field.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); document.querySelector('#modalButtons .primary')?.click(); }
+  });
+  field.focus();
+  const link = (await answer) === 'add' ? field.value.trim() : '';
+  if (link) return addLink(link);
+  return null;
+}
+
+/** Ctrl+V: a copied picture, or a link to one. */
+function onPaste(e) {
+  const t = e.target;
+  const intoText = t && (t.tagName === 'TEXTAREA' || t.isContentEditable || (t.tagName === 'INPUT' && /^(text|url|number|search|email)$/.test(t.type)));
+  if (intoText || !$('modal').classList.contains('hidden') || !$('cutout').classList.contains('hidden')) return;
+  const dt = e.clipboardData;
+  if (!dt) return;
+  const files = [...dt.files].filter((f) => f.type.startsWith('image/'));
+  if (files.length) {
+    e.preventDefault();
+    // A copied picture is often just "image.png": call it something more useful.
+    const named = files.map((f) => (/^image\.\w+$/i.test(f.name) || !f.name ? new File([f], 'Pasted picture.png', { type: f.type }) : f));
+    return addImageFiles(named);
+  }
+  const html = dt.getData('text/html');
+  const text = dt.getData('text/plain') || '';
+  const src = linkFromHtml(html);
+  const link = looksLikeLink(text) ? text : src;
+  if (link) {
+    e.preventDefault();
+    addLink(link);
+  }
+}
+
+/** The picture in some copied or dragged web-page HTML (`<img src="https://…">`), if it has an absolute address. */
+function linkFromHtml(html) {
+  if (!html) return '';
+  const img = new DOMParser().parseFromString(html, 'text/html').querySelector('img[src]');
+  const src = img?.getAttribute('src') || '';
+  return /^(https?:\/\/|data:image\/)/i.test(src) ? src : '';
+}
+
+/** Something that isn't a file was dropped on the preview: a picture or link dragged from a browser. */
+function dropLink(dt, key, at) {
+  const uris = (dt.getData('text/uri-list') || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
+  const text = dt.getData('text/plain') || '';
+  // A dragged picture brings its page link too: its own address (in the HTML) comes first.
+  const link = linkFromHtml(dt.getData('text/html')) || uris[0] || (looksLikeLink(text) ? text : '');
+  if (link) addLink(link, key, at);
+  return !!link;
+}
+
 function layerOp(fn) {
   const l = currentLayer();
   if (!l) return;
@@ -522,6 +612,8 @@ function bindControls() {
   $('btnAdd').onclick = pick;
   $('btnCutout').onclick = () => cutOut();
   $('emptyAdd').onclick = pick;
+  $('btnLink').onclick = () => askLink();
+  $('emptyLink').onclick = () => askLink();
   $('fileImages').addEventListener('change', (e) => {
     const files = [...e.target.files];
     e.target.value = '';
@@ -636,6 +728,7 @@ function bindControls() {
   $('exSvg').onclick = () => doExport('svg');
 
   document.addEventListener('keydown', onKey);
+  document.addEventListener('paste', onPaste);
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu-wrap')) closeMenus(); });
 }
 
@@ -658,6 +751,7 @@ function onKey(e) {
   }
   if (!$('cutout').classList.contains('hidden')) return; // the cut-out window handles its own keys
   if (ctrl && k === 'k') { e.preventDefault(); return cutOut(); }
+  if (ctrl && k === 'l') { e.preventDefault(); return askLink(); }
   if (ctrl && k === 's') { e.preventDefault(); return saveProject(e.shiftKey); }
   if (ctrl && k === 'o') { e.preventDefault(); return e.shiftKey ? cmdOpen() : $('fileImages').click(); }
   if (ctrl && k === 'p') { e.preventDefault(); return doExport('pdf'); }
@@ -923,7 +1017,7 @@ function showHelp() {
   const tap = S.android ? 'Tap' : 'Click';
   ask('How to make an insert', `<ol>
     <li><b>Pick your model</b> (iPod classic or iPod Video 5G) and the insert <b>Shape</b> under Fit.</li>
-    <li><b>Add pictures</b>${S.android ? '' : ' with Add image or by dropping them on the preview'}. Every picture is a layer: reorder, hide, fade or delete it in Layers. ${tap} a picture in the preview to select it. The insert, the click wheel and the centre button each have their <b>own layers</b>.</li>
+    <li><b>Add pictures</b>${S.android ? ' with Add image, or from a web link with Link' : ' with Add image or by dropping them on the preview. From the web: press Link and paste the picture’s address (or a page’s), paste with Ctrl+V, or drag a picture from your browser onto the preview'}. Every picture is a layer: reorder, hide, fade or delete it in Layers. ${tap} a picture in the preview to select it. The insert, the click wheel and the centre button each have their <b>own layers</b>.</li>
     <li><b>Position the selected layer</b>: ${S.android ? 'drag to move it, two fingers to zoom and rotate it' : 'drag to move, scroll to zoom (Shift = fine), Ctrl+scroll to rotate, arrow keys to nudge, double-click to fill'}. The dark band is bleed: it gets printed, then cut away.</li>
     <li><b>AI Cut-Out</b>: select a photo layer and press AI Cut-Out. Tap the object you want (${S.android ? 'switch to Remove and tap' : 'right-click'} to leave parts out) or let the AI find the subject. It's added as a sticker layer, with an optional outline. The AI runs on this ${S.android ? 'phone' : 'computer'}; nothing is uploaded.</li>
     <li><b>Wheel and button pieces</b>: turn on the click-wheel ring and/or centre-button circle to print them too, then give them pictures on their own tabs.</li>
@@ -940,7 +1034,7 @@ function showKeys() {
   const rows = [
     ['Select a picture', 'Click it'], ['Move', 'Drag, or arrow keys (Shift = 1 mm)'], ['Zoom the picture', 'Scroll (Shift = fine)'],
     ['Rotate', 'Ctrl+scroll'], ['Fill its piece', 'Double-click'], ['Zoom the view', 'Alt+scroll, + / −, 0 to fit'],
-    ['Pan the view', 'Middle-drag, or Space+drag'], ['Undo / redo', 'Ctrl+Z / Ctrl+Y'], ['Add image', 'Ctrl+O'],
+    ['Pan the view', 'Middle-drag, or Space+drag'], ['Undo / redo', 'Ctrl+Z / Ctrl+Y'], ['Add image', 'Ctrl+O'], ['Add from a web link', 'Ctrl+L, or paste one with Ctrl+V'],
     ['Open project', 'Ctrl+Shift+O'], ['Save / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Print PDF / PNG', 'Ctrl+P / Ctrl+E'],
     ['Duplicate / delete layer', 'Ctrl+J / Del'], ['AI Cut-Out', 'Ctrl+K'], ['Move layer up / down', 'Ctrl+] / Ctrl+['],
   ];
@@ -949,7 +1043,8 @@ function showKeys() {
 
 function showAbout() {
   ask('Shellcraft', `<p>Version ${esc(S.meta.version)}. Lays out art for a printed insert that sits behind a clear iPod front shell, and prints it at exact 1:1 size.</p>
-  <p class="hint">Screen and wheel positions come from Apple's dimensional drawings. The insert outline is a community size: print a fit test first.</p>`,
+  <p class="hint">Screen and wheel positions come from Apple's dimensional drawings. The insert outline is a community size: print a fit test first.</p>
+  <p class="hint">Free and open source under the MIT License: github.com/larroldxii/shellcraft</p>`,
   [['ok', 'Close', 'primary']]);
 }
 

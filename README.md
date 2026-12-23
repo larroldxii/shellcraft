@@ -32,7 +32,7 @@ It's written in Rust with [Tauri](https://tauri.app): one codebase for both apps
      - **Panel fits → Inside the metal frame** (the default) keeps the panel inside the opening of the metal mid-frame that holds the LCD and logic board. Defaults: 3.9 mm in from each side and a bottom edge at 100.6 mm (54.0 × 50.1 mm), adjustable with **Frame side margin** and **Frame bottom edge**. These come from the same photo, so check them with a fit test.
      - **Full shell width** fills the whole inside of the clear shell instead (59.8 mm wide).
      - If your insert sits behind the click-wheel assembly, turn off **Cut a hole for the click wheel**.
-2. **Add pictures** with **Add image…**, or (on Windows) by dropping them on the preview. Each picture is a **layer**.
+2. **Add pictures** with **Add image…**, from the web with **Link…**, or (on Windows) by dropping them on the preview. Each picture is a **layer**. See [Pictures from the web](#pictures-from-the-web).
    - The insert, the click wheel and the centre button each have their **own layers**. Switch with the **Insert / Click wheel / Centre button** buttons above the list, or click that piece in the preview.
    - A piece's first picture fills it; later ones come in at sticker size.
    - Reorder with ▲/▼, show or hide with the eye, rename by double-clicking, and use **Duplicate** or **Delete**. **Undo** (Ctrl+Z) takes back anything, deleting included.
@@ -51,6 +51,17 @@ It's written in Rust with [Tauri](https://tauri.app): one codebase for both apps
 6. **Cut on the magenta lines.** A hobby knife and a steel ruler work for the outline and screen. For the wheel hole, a compass or circle cutter works best: put the point on the small cross at the wheel's centre.
 
 On Android, exports and projects are saved to **Downloads › Shellcraft**. Exporting again replaces the earlier file. The **Share** button on the message sends the file to a printing app, Drive, email or your PC. If you print from the phone, check the 50 mm bar: Android's print screen may scale the page to fit.
+
+### Pictures from the web
+
+Press **Link…** (Ctrl+L) and paste an address. It can be:
+- the picture's own address (in a browser: right-click the picture, then *Copy image address*),
+- the address of a page that shows it. Shellcraft downloads the picture the site picks for link previews, which can be smaller than the original,
+- a Google or Bing image result.
+
+On Windows you can also press **Ctrl+V** anywhere to paste a link or a copied picture, or drag a picture from a web page onto the preview.
+
+The picture is downloaded once (up to 60 MB) and stored in the project, so the design keeps working if the page goes away. PNG, JPEG, WebP, BMP, GIF and TIFF work; SVG, AVIF and HEIC don't. Some sites refuse downloads from apps, and Shellcraft says so: save the picture and add the file instead. Check the print resolution, since web pictures are often small.
 
 ### AI Cut-Out (stickers)
 
@@ -114,12 +125,12 @@ cargo install tauri-cli --version "^2" --locked
 
 | Folder | What's in it |
 |---|---|
-| `core\` | The engine: cut geometry (`geometry.rs`), projects (`project.rs`), the PDF (`pdf.rs`), PNG (`raster.rs`) and SVG (`svg.rs`) exports, and the AI cut-out (`cutout.rs`) |
+| `core\` | The engine: cut geometry (`geometry.rs`), projects (`project.rs`), the PDF (`pdf.rs`), PNG (`raster.rs`) and SVG (`svg.rs`) exports, pictures from links (`fetch.rs`) and the AI cut-out (`cutout.rs`) |
 | `app\` | The Tauri app shared by Windows and Android (`src\lib.rs`), its settings and icons |
 | `ui\` | The window: `index.html`, `styles.css` and `js\` (the preview is `preview.js`) |
 | `android-src\` | The Android activity and Gradle file, copied into `app\gen\android` by the build script |
 
-`core\examples\parity.rs` and `cutout_parity.rs` check the engine against reference output from the earlier Python version (shapes, PNG, PDF, SVG and cut-out masks). Starting the app with `SHELLCRAFT_SELFTEST=<folder>` (holding `photo.jpg`, `sticker.png` and an old `A.ipodinsert` project) runs `ui\js\selftest.js`, which clicks, drags, pinches and cuts out through the app and exports everything into `<folder>\out`.
+`core\examples\parity.rs` and `cutout_parity.rs` check the engine against reference output from the earlier Python version (shapes, PNG, PDF, SVG and cut-out masks). Starting the app with `SHELLCRAFT_SELFTEST=<folder>` (holding `photo.jpg`, `sticker.png` and an old `A.ipodinsert` project) runs `ui\js\selftest.js`, which clicks, drags, pinches and cuts out through the app and exports everything into `<folder>\out` (its link checks need the internet). `cargo run -p shellcraft-core --example fetch_link -- <link>` tries a link from the command line.
 
 ## Geometry and sources
 
@@ -147,3 +158,7 @@ They were measured from the PDF's vector paths and match the labelled dimensions
 - **Screen and wheel positions:** high confidence; they come straight from Apple's drawings.
 - **Insert outline:** less certain. Aftermarket clear shells vary, and the inside of the 5G shell wasn't measured. That's why the fit test and the *Outline inset* control exist.
 - **LCD pixel area:** assumed to sit in the centre of the window. It's only used to draw the preview.
+
+## License
+
+Shellcraft is free and open source under the [MIT License](LICENSE). The AI models it downloads have their own licenses; see their projects linked above.

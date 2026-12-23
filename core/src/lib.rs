@@ -3,6 +3,7 @@
 
 pub mod cutout;
 pub mod doc;
+pub mod fetch;
 pub mod geometry;
 pub mod images;
 pub mod pdf;

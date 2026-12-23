@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use shellcraft_core::doc::{Document, PrintOptions, Rgba, PAPERS, PIECES};
 use shellcraft_core::geometry::{self, check_shapes, cut_shapes, FitOptions, Geometry, GEOMETRY_FIELDS};
 use shellcraft_core::render::sheet_capacity;
-use shellcraft_core::{cutout, images, pdf, project, raster, svg, ImageStore};
+use shellcraft_core::{cutout, fetch, images, pdf, project, raster, svg, ImageStore};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::http::{header, Response, StatusCode};
@@ -131,6 +131,30 @@ fn add_image_path(state: State<'_, AppState>, path: String) -> Res<ImageInfo> {
     let name = Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let (id, img) = state.store.add(bytes, &name, &path).map_err(err)?;
     Ok(ImageInfo { id, name: img.name.clone(), width: img.width, height: img.height })
+}
+
+/// A picture from a web link: the picture itself, a page that shows one, or a `data:` URL
+/// (core/src/fetch.rs). On Windows a pasted file path works too.
+#[tauri::command]
+async fn add_image_url(state: State<'_, AppState>, url: String) -> Res<ImageInfo> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<ImageInfo> {
+        let (bytes, name, source) = match fetch::local_file(&url).filter(|_| !ANDROID) {
+            Some(p) => {
+                let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                (std::fs::read(&p)?, name, p.to_string_lossy().into_owned())
+            }
+            None => {
+                let f = fetch::fetch(&url)?;
+                (f.bytes, f.name, f.source)
+            }
+        };
+        let (id, img) = store.add(bytes, &name, &source)?;
+        Ok(ImageInfo { id, name: img.name.clone(), width: img.width, height: img.height })
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
 }
 
 /// Drop pictures nothing uses any more (after New or Open).
@@ -372,7 +396,7 @@ fn model_dirs(app: &AppHandle) -> Vec<PathBuf> {
         dirs.push(d.join("models"));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|_| !ANDROID) {
-        dirs.push(PathBuf::from(local).join("Shellcraft").join("models"));
+        dirs.push(PathBuf::from(local).join("iPodInsertDesigner").join("models"));
     }
     dirs
 }
@@ -687,6 +711,7 @@ pub fn run() {
             layout,
             add_image,
             add_image_path,
+            add_image_url,
             keep_images,
             export,
             save_project,

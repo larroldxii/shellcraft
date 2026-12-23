@@ -19,7 +19,7 @@ export class Preview {
   constructor(canvas, hooks) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.hooks = hooks; // { pieceActivated(key), layerPicked(i), changed(), commit(), dropFiles(files, key, at), fill() }
+    this.hooks = hooks; // { pieceActivated(key), layerPicked(i), changed(), commit(), dropFiles(files, key, at), dropLink(dataTransfer, key, at), fill() }
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
     this.view = { s: 1, tx: 0, ty: 0 };
@@ -261,11 +261,13 @@ export class Preview {
   onDrop(e) {
     e.preventDefault();
     this.canvas.parentElement.classList.remove('drop');
-    const files = [...(e.dataTransfer?.files || [])];
-    if (!files.length) return;
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    const files = [...(dt.files || [])];
     const p = this.local(e);
     const { key, home } = this.pieceAt(this.toMm(p.x, p.y));
-    this.hooks.dropFiles(files, key, home);
+    if (files.length) this.hooks.dropFiles(files, key, home);
+    else this.hooks.dropLink(dt, key, home); // a picture or link dragged from a browser
   }
 
   // ------------------------------------------------------------ drawing
