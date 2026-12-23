@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="62.800mm" height="149.100mm" viewBox="0 0 62.800 149.100">
+  <title>iPod classic (6th / 6.5th / 7th gen) insert</title>
+  <g id="cut" fill="none" stroke="#ff00ff" stroke-width="0.1">
+    <path id="outline" d="M6.5 1.5H56.3A5 5 0 0 1 61.3 6.5V99A5 5 0 0 1 56.3 104H6.5A5 5 0 0 1 1.5 99V6.5A5 5 0 0 1 6.5 1.5Z"/>
+    <path id="screen" d="M6.8 5.89H56A1.4 1.4 0 0 1 57.4 7.29V43.99A1.4 1.4 0 0 1 56 45.39H6.8A1.4 1.4 0 0 1 5.4 43.99V7.29A1.4 1.4 0 0 1 6.8 5.89Z"/>
+    <path id="wheel" d="M12.15 74.06A19.25 19.25 0 1 1 50.65 74.06A19.25 19.25 0 1 1 12.15 74.06Z"/>
+    <path id="wheel-piece-outer" d="M1.5 128.8A18.8 18.8 0 1 1 39.1 128.8A18.8 18.8 0 1 1 1.5 128.8Z"/>
+    <path id="wheel-piece-inner" d="M13.15 128.8A7.15 7.15 0 1 1 27.45 128.8A7.15 7.15 0 1 1 13.15 128.8Z"/>
+    <path id="centre-button" d="M24.8 74.06A6.6 6.6 0 1 1 38 74.06A6.6 6.6 0 1 1 24.8 74.06Z"/>
+  </g>
+</svg>

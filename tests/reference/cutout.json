@@ -1,0 +1,19 @@
+{
+ "points": [
+  [
+   900.0,
+   600.0,
+   1
+  ],
+  [
+   216.0,
+   180.0,
+   0
+  ]
+ ],
+ "work_size": [
+  1800,
+  1200
+ ],
+ "note": "Taps (work-image pixels, 1 = keep) and masks from the earlier Python app (onnxruntime)."
+}

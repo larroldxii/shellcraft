@@ -1,0 +1,137 @@
+{
+ "app": "iPod Insert Designer",
+ "version": 4,
+ "preset": "iPod classic (6th / 6.5th / 7th gen)",
+ "geometry": {
+  "name": "iPod classic (6th / 6.5th / 7th gen)",
+  "note": "80 / 120 / 160 GB, 2007-2009. Screen and wheel positions are from Apple's dimensional drawings. The outline is a known-good community size - print a fit test first.",
+  "face_w": 61.8,
+  "face_h": 103.5,
+  "face_r": 6.0,
+  "insert_x": 1.0,
+  "insert_y": 0.5,
+  "insert_w": 59.8,
+  "insert_h": 102.5,
+  "insert_r": 5.0,
+  "screen_x": 4.9,
+  "screen_y": 4.89,
+  "screen_w": 52.0,
+  "screen_h": 39.5,
+  "screen_r": 1.4,
+  "lcd_x": 5.94,
+  "lcd_y": 5.92,
+  "lcd_w": 49.92,
+  "lcd_h": 37.44,
+  "wheel_cx": 30.9,
+  "wheel_cy": 73.06,
+  "wheel_d": 38.5,
+  "wheel_outer_d": 38.0,
+  "button_d": 13.7,
+  "lower_top": 50.5,
+  "button_piece_d": 13.2,
+  "wheel_piece_d": 37.6,
+  "wheel_piece_hole_d": 14.3,
+  "lower_side": 3.9,
+  "lower_bottom": 100.6,
+  "lower_r": 2.5
+ },
+ "options": {
+  "bleed": 1.5,
+  "outline_inset": 0.0,
+  "screen_grow": 0.0,
+  "wheel_grow": 0.0,
+  "coverage": "full",
+  "lower_fit": "frame",
+  "wheel_hole": true,
+  "button_piece": true,
+  "wheel_piece": true
+ },
+ "stacks": {
+  "panel": [
+   {
+    "name": "photo",
+    "path": "photo.jpg",
+    "relpath": "photo.jpg",
+    "placement": {
+     "cx": 30.9,
+     "cy": 51.75,
+     "scale": 0.08791666666666667,
+     "rotation": 0.0,
+     "flip_h": false,
+     "flip_v": false
+    },
+    "opacity": 1.0,
+    "visible": true
+   },
+   {
+    "name": "sticker",
+    "path": "sticker.png",
+    "relpath": "sticker.png",
+    "placement": {
+     "cx": 30.9,
+     "cy": 71.75,
+     "scale": 0.07064999999999999,
+     "rotation": 30,
+     "flip_h": true,
+     "flip_v": false
+    },
+    "opacity": 0.7,
+    "visible": true
+   }
+  ],
+  "wheel": [
+   {
+    "name": "sticker",
+    "path": "sticker.png",
+    "relpath": "sticker.png",
+    "placement": {
+     "cx": 30.9,
+     "cy": 73.06,
+     "scale": 0.13533333333333333,
+     "rotation": 0.0,
+     "flip_h": false,
+     "flip_v": false
+    },
+    "opacity": 1.0,
+    "visible": true
+   }
+  ],
+  "button": [
+   {
+    "name": "photo",
+    "path": "photo.jpg",
+    "relpath": "photo.jpg",
+    "placement": {
+     "cx": 30.9,
+     "cy": 73.06,
+     "scale": 0.0135,
+     "rotation": 45,
+     "flip_h": false,
+     "flip_v": false
+    },
+    "opacity": 1.0,
+    "visible": true
+   }
+  ]
+ },
+ "selected": {
+  "panel": -1,
+  "wheel": -1,
+  "button": -1
+ },
+ "active": "panel",
+ "fill_background": true,
+ "background": "#2050a0",
+ "art_opacity": 0.6,
+ "print": {
+  "paper": "Letter",
+  "copies": 1,
+  "guides": true,
+  "crop_marks": false,
+  "ruler": true,
+  "mirror": false,
+  "guide_color": "#ff00ff"
+ },
+ "png_dpi": 300,
+ "svg_art": true
+}

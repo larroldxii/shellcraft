@@ -1,0 +1,32 @@
+[package]
+name = "shellcraft"
+version = "0.1.0"
+edition = "2021"
+description = "Design printed art inserts for clear iPod shells"
+default-run = "shellcraft"
+publish = false
+
+# The app is a library so the same code runs as the Windows exe (src/main.rs) and inside the
+# Android app (Tauri loads it as libshellcraft_lib.so).
+[lib]
+name = "shellcraft_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Serves the UI from the embedded ui/ folder (no dev server needed). Keep this on.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+anyhow = "1"
+shellcraft-core = { path = "../core" }
+
+# Desktop file dialogs.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.15"

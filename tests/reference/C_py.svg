@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="59.800mm" height="96.700mm" viewBox="0 0 59.800 96.700">
+  <title>iPod Video (5th / 5.5th gen) insert</title>
+  <g id="cut" fill="none" stroke="#ff00ff" stroke-width="0.1" transform="matrix(-1 0 0 1 59.800 0)">
+    <path id="outline" d="M1.5 1.5H55.5V49.1A2.5 2.5 0 0 1 53 51.6H4A2.5 2.5 0 0 1 1.5 49.1V1.5Z"/>
+    <path id="wheel-piece-outer" d="M1.5 76.4A18.8 18.8 0 1 1 39.1 76.4A18.8 18.8 0 1 1 1.5 76.4Z"/>
+    <path id="wheel-piece-inner" d="M13.15 76.4A7.15 7.15 0 1 1 27.45 76.4A7.15 7.15 0 1 1 13.15 76.4Z"/>
+    <path id="centre-button" d="M45.1 64.2A6.6 6.6 0 1 1 58.3 64.2A6.6 6.6 0 1 1 45.1 64.2Z"/>
+  </g>
+</svg>

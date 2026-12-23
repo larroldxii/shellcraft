@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Shellcraft</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.9 10.9 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.3 4.2M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 7 10 7a9.8 9.8 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/></symbol>
+  <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5"/></symbol>
+  <symbol id="i-eye-prev" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2.5"/><rect x="9" y="4.5" width="6" height="5" rx=".6"/><circle cx="12" cy="15.5" r="3"/></symbol>
+</svg>
+
+<div class="app" id="app">
+  <header class="top">
+    <div class="brand">
+      <img src="icon.png" alt="" width="28" height="28">
+      <div class="brand-text">
+        <div class="app-name">Shellcraft</div>
+        <div class="doc-name" id="docName">Untitled</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn ghost wide-only" id="btnNew" title="New project">New</button>
+      <button class="btn ghost wide-only" id="btnOpen" title="Open project (Ctrl+Shift+O)">Open</button>
+      <button class="btn ghost wide-only" id="btnSave" title="Save project (Ctrl+S)">Save</button>
+      <span class="sep wide-only"></span>
+      <button class="btn icon" id="btnUndo" title="Undo (Ctrl+Z)"><svg class="i"><use href="#i-undo"/></svg></button>
+      <button class="btn icon" id="btnRedo" title="Redo (Ctrl+Y)"><svg class="i"><use href="#i-redo"/></svg></button>
+      <span class="sep wide-only"></span>
+      <button class="btn ghost wide-only" id="btnFitTest" title="Cut lines only, to check the fit on plain paper">Fit-test PDF</button>
+      <button class="btn primary" id="btnPdf" title="Export the print PDF (Ctrl+P)"><svg class="i"><use href="#i-print"/></svg><span>Export PDF</span></button>
+      <div class="menu-wrap">
+        <button class="btn icon" id="btnMore" title="More"><svg class="i"><use href="#i-more"/></svg></button>
+        <div class="menu hidden" id="moreMenu">
+          <button data-act="new" class="narrow-only">New project</button>
+          <button data-act="open" class="narrow-only">Open project…</button>
+          <button data-act="save" class="narrow-only">Save project</button>
+          <button data-act="saveas">Save project as…</button>
+          <hr>
+          <button data-act="fit" class="narrow-only">Fit-test PDF…</button>
+          <button data-act="png">Export PNG…</button>
+          <button data-act="svg">Export SVG cut file…</button>
+          <hr>
+          <button data-act="help">How to make an insert</button>
+          <button data-act="keys" class="wide-only">Keyboard and mouse</button>
+          <button data-act="about">About</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage" id="stage">
+    <canvas id="canvas" tabindex="0" aria-label="Insert preview"></canvas>
+    <div class="empty hidden" id="emptyHint">
+      <svg class="i big"><use href="#i-image"/></svg>
+      <div class="empty-title">Add a picture to start</div>
+      <div class="empty-sub" id="emptySub">Drop pictures here, or</div>
+      <button class="btn primary" id="emptyAdd">Add image…</button>
+    </div>
+    <div class="viewbar">
+      <button class="btn icon sm" id="zoomOut" title="Zoom out (Alt+scroll)"><svg class="i"><use href="#i-minus"/></svg></button>
+      <button class="btn sm zoom-label" id="zoomFit" title="Fit the iPod in view">100%</button>
+      <button class="btn icon sm" id="zoomIn" title="Zoom in (Alt+scroll)"><svg class="i"><use href="#i-plus"/></svg></button>
+      <div class="menu-wrap">
+        <button class="btn sm" id="btnView" title="How the preview looks"><svg class="i"><use href="#i-eye-prev"/></svg><span>Preview</span></button>
+        <div class="menu up hidden" id="viewMenu">
+          <label class="row">iPod look <select id="look"></select></label>
+          <label class="row">Click wheel <select id="wheelColor"><option value="white">White</option><option value="black">Black</option></select></label>
+          <hr>
+          <label class="check"><input type="checkbox" id="showParts"> Screen and click wheel</label>
+          <label class="check"><input type="checkbox" id="showBleed"> Bleed (dark band)</label>
+          <label class="check"><input type="checkbox" id="showGuides"> Cut lines</label>
+          <label class="check"><input type="checkbox" id="showFace"> iPod face</label>
+        </div>
+      </div>
+    </div>
+    <div class="busy hidden" id="busy"><div class="spinner"></div><span id="busyText">Working…</span></div>
+  </main>
+
+  <aside class="side">
+    <nav class="tabs" id="tabs">
+      <button data-tab="design" class="on"><svg class="i"><use href="#i-layers"/></svg><span>Design</span></button>
+      <button data-tab="fit"><svg class="i"><use href="#i-scissors"/></svg><span>Fit</span></button>
+      <button data-tab="print"><svg class="i"><use href="#i-print"/></svg><span>Print</span></button>
+    </nav>
+    <div class="panes">
+      <!-- ============================================================ DESIGN -->
+      <section class="pane" id="pane-design">
+        <div class="card">
+          <div class="card-title">iPod model</div>
+          <select id="model" class="full"></select>
+          <p class="hint" id="modelNote"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Layers</div>
+          <div class="seg" id="pieceTabs"></div>
+          <p class="warn hidden" id="pieceHint"></p>
+          <div class="add-row">
+            <button class="btn primary" id="btnAdd"><svg class="i"><use href="#i-image"/></svg><span>Add image…</span></button>
+            <button class="btn" id="btnCutout" title="Lift an object out of the selected picture as a sticker (Ctrl+K). Runs on this device."><svg class="i"><use href="#i-sparkle"/></svg><span>AI Cut-Out…</span></button>
+          </div>
+          <ul class="layers" id="layerList"></ul>
+          <div class="layer-tools">
+            <button class="btn icon" id="lyUp" title="Move up (Ctrl+])"><svg class="i"><use href="#i-up"/></svg></button>
+            <button class="btn icon" id="lyDown" title="Move down (Ctrl+[)"><svg class="i"><use href="#i-down"/></svg></button>
+            <button class="btn" id="lyDup" title="Duplicate (Ctrl+J)"><svg class="i"><use href="#i-copy"/></svg><span>Duplicate</span></button>
+            <button class="btn danger" id="lyDel" title="Delete (Del)"><svg class="i"><use href="#i-trash"/></svg><span>Delete</span></button>
+          </div>
+          <label class="slider-row">Layer opacity <input type="range" id="lyOpacity" min="0" max="100"><output id="lyOpacityVal"></output></label>
+          <div class="dpi" id="layerInfo"></div>
+        </div>
+
+        <div class="card" id="posCard">
+          <div class="card-title">Position <span class="muted">(selected layer)</span></div>
+          <div class="grid2">
+            <label class="field">Width<span class="unit"><input type="number" id="posW" step="0.5" min="0.1"><i>mm</i></span></label>
+            <label class="field">Rotation<span class="unit"><input type="number" id="posR" step="1"><i>°</i></span></label>
+            <label class="field">Offset X<span class="unit"><input type="number" id="posX" step="0.1"><i>mm</i></span></label>
+            <label class="field">Offset Y<span class="unit"><input type="number" id="posY" step="0.1"><i>mm</i></span></label>
+          </div>
+          <div class="grid3">
+            <button class="btn" data-pos="cover" title="Cover the whole piece, cropping as needed">Fill</button>
+            <button class="btn" data-pos="contain" title="Show the whole image inside the piece">Fit</button>
+            <button class="btn" data-pos="centre" title="Centre the image on its piece">Centre</button>
+            <button class="btn" data-pos="rot90" title="Rotate clockwise by 90°">Rotate 90°</button>
+            <button class="btn" data-pos="flipH" title="Mirror left-right">Flip H</button>
+            <button class="btn" data-pos="flipV" title="Mirror top-bottom">Flip V</button>
+          </div>
+          <p class="hint" id="posHint"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Background and fade</div>
+          <div class="row">
+            <span>Background</span>
+            <span class="inline">
+              <select id="bgMode"><option value="0">Transparent</option><option value="1">Solid colour</option></select>
+              <input type="color" id="bgColor" title="Background colour">
+            </span>
+          </div>
+          <label class="slider-row" title="Fade all the artwork so the iPod's insides show through. Applies to the print, PNG and SVG.">All artwork <input type="range" id="artOpacity" min="5" max="100"><output id="artOpacityVal"></output></label>
+        </div>
+      </section>
+
+      <!-- ============================================================ FIT -->
+      <section class="pane hidden" id="pane-fit">
+        <div class="card">
+          <div class="card-title">Shape</div>
+          <label class="row">Shape <select id="coverage"></select></label>
+          <div id="lowerRows">
+            <label class="row" title="Distance from the top of the face to the panel's straight top cut.">Panel top edge <span class="unit"><input type="number" id="lowerTop" step="0.1"><i>mm</i></span></label>
+            <label class="row">Panel fits <select id="lowerFit"></select></label>
+            <div id="frameRows">
+              <label class="row" title="Distance from each side of the iPod to the frame's opening. Raise it if the panel covers the metal frame at the sides.">Frame side margin <span class="unit"><input type="number" id="lowerSide" step="0.1"><i>mm</i></span></label>
+              <label class="row" title="Distance from the top of the iPod to the bottom of the frame's opening. Lower it if the panel covers the metal frame at the bottom.">Frame bottom edge <span class="unit"><input type="number" id="lowerBottom" step="0.1"><i>mm</i></span></label>
+            </div>
+          </div>
+          <label class="check" title="Turn off if the insert sits behind the click-wheel assembly and needs no hole."><input type="checkbox" id="wheelHole"> Cut a hole for the click wheel</label>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Fit adjustments</div>
+          <label class="row" title="Artwork printed past every cut line so a slightly-off cut never leaves a white edge.">Bleed <span class="unit"><input type="number" id="bleed" step="0.25" min="0" max="5"><i>mm</i></span></label>
+          <label class="row" title="Shrink the outer outline on every side. Raise this if the insert is too tight.">Outline inset <span class="unit"><input type="number" id="inset" step="0.1" min="-3" max="5"><i>mm</i></span></label>
+          <label class="row" id="screenGrowRow" title="Enlarge the screen cutout on every side.">Screen cutout grow <span class="unit"><input type="number" id="screenGrow" step="0.1" min="-3" max="5"><i>mm</i></span></label>
+          <label class="row" title="Enlarge the wheel cutout radius. Raise this if the insert rubs the click wheel.">Wheel cutout grow <span class="unit"><input type="number" id="wheelGrow" step="0.1" min="-3" max="5"><i>mm</i></span></label>
+          <div class="problems hidden" id="problems"></div>
+          <p class="hint">Print a fit test first. Too tight: raise <b>Outline inset</b>. Screen edge covered: raise <b>Screen cutout grow</b>. Paper touching the wheel: raise <b>Wheel cutout grow</b>.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Click wheel and centre button pieces</div>
+          <label class="check" title="A ring that sticks onto the click wheel. Printed under the insert."><input type="checkbox" id="wheelPiece"> Print a click-wheel ring</label>
+          <label class="row sub" title="Outer diameter of the ring. The wheel itself is 38.0 mm.">Ring diameter <span class="unit"><input type="number" id="ringD" step="0.1" min="10" max="45"><i>mm</i></span></label>
+          <label class="row sub" title="Hole in the middle for the centre button (button is about 13.7 mm).">Ring hole <span class="unit"><input type="number" id="ringHole" step="0.1" min="0" max="40"><i>mm</i></span></label>
+          <label class="check" title="Printed inside the wheel hole (which is waste anyway), or under the insert when there's no wheel hole."><input type="checkbox" id="buttonPiece"> Print a centre-button circle</label>
+          <label class="row sub" title="Diameter of the printed circle. The centre button itself is about 13.7 mm.">Circle diameter <span class="unit"><input type="number" id="buttonD" step="0.1" min="5" max="30"><i>mm</i></span></label>
+          <p class="hint">Each piece has its own layers: use the Click wheel / Centre button tabs in Layers, tap the piece in the preview, or drop a picture straight onto it.</p>
+        </div>
+
+        <details class="card" id="geoCard">
+          <summary class="card-title">Model geometry <span class="muted">(advanced)</span></summary>
+          <p class="hint">Millimetres, seen from the front, measured from the face's top-left corner.</p>
+          <div id="geoFields"></div>
+          <button class="btn full" id="geoReset">Reset to model values</button>
+        </details>
+      </section>
+
+      <!-- ============================================================ PRINT -->
+      <section class="pane hidden" id="pane-print">
+        <div class="card">
+          <div class="card-title">Sheet</div>
+          <label class="row">Paper <select id="paper"></select></label>
+          <label class="row">Copies <span class="inline"><input type="number" id="copies" min="1" max="12" step="1" class="short"><span class="muted" id="capacity"></span></span></label>
+          <label class="check"><input type="checkbox" id="guides"> Print cut lines</label>
+          <label class="row sub">Cut line colour <input type="color" id="guideColor"></label>
+          <label class="check"><input type="checkbox" id="cropMarks"> Crop marks</label>
+          <label class="check"><input type="checkbox" id="ruler"> Calibration ruler (50 mm / 2 in)</label>
+          <label class="check" title="Print on the rough side of transparency film, printed side toward the logic board."><input type="checkbox" id="mirror"> Mirror (reverse-print on transparency film)</label>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Export</div>
+          <div class="export-grid">
+            <button class="btn" id="exFit"><svg class="i"><use href="#i-scissors"/></svg><span>Fit-test PDF</span></button>
+            <button class="btn primary" id="exPdf"><svg class="i"><use href="#i-print"/></svg><span>Print PDF</span></button>
+          </div>
+          <div class="row export-row">
+            <button class="btn" id="exPng">Export PNG</button>
+            <select id="pngDpi"><option value="300">300 DPI</option><option value="600">600 DPI</option><option value="1200">1200 DPI</option></select>
+          </div>
+          <div class="row export-row">
+            <button class="btn" id="exSvg">Export SVG cut file</button>
+            <label class="check inline-check"><input type="checkbox" id="svgArt"> with artwork</label>
+          </div>
+          <p class="hint">Print the PDF at <b>100% / Actual size</b> (not "Fit to page"). The 50 mm bar on the sheet must measure exactly 50 mm. Cutting machine? The PNG (artwork) and the SVG (cut lines) share the same canvas.</p>
+          <p class="hint android-only">Files are saved to <b>Downloads › Shellcraft</b>. Use <b>Share</b> on the message to send one to a printer app or your computer.</p>
+        </div>
+      </section>
+    </div>
+  </aside>
+</div>
+
+<div class="cutout hidden" id="cutout" role="dialog" aria-modal="true" aria-label="AI Cut-Out" tabindex="-1">
+  <div class="co-panel">
+    <div class="co-head">
+      <div class="dialog-title">AI Cut-Out</div>
+      <p class="hint co-tip"><b>Tap the object you want</b> to lift it out. Tap more of it to add; <span class="wide-only">right-click</span><span class="narrow-only-inline">switch to Remove and tap</span> to leave parts out. Or let the AI find the main subject.</p>
+      <div class="co-tools">
+        <button class="btn primary" id="coAuto"><svg class="i"><use href="#i-sparkle"/></svg><span>Auto-select subject</span></button>
+        <div class="seg co-mode" id="coMode" data-mode="keep">
+          <button data-mode="keep" class="on">Keep</button>
+          <button data-mode="remove">Remove</button>
+        </div>
+        <button class="btn" id="coUndo">Undo tap</button>
+        <button class="btn" id="coReset">Start over</button>
+      </div>
+    </div>
+    <div class="co-view">
+      <canvas id="coCanvas"></canvas>
+      <div class="co-busy hidden" id="coBusy">
+        <div class="spinner"></div>
+        <div id="coBusyText"></div>
+        <div class="co-progress hidden" id="coProgress"><div id="coProgressBar"></div></div>
+        <button class="btn sm hidden" id="coCancelDl">Cancel download</button>
+      </div>
+    </div>
+    <div class="co-controls">
+      <label class="slider-row">Edge softness <input type="range" id="coSoft" min="0" max="10" value="1"></label>
+      <div class="slider-row">
+        Sticker outline
+        <select id="coOutline"><option value="none">None</option><option value="white" selected>White</option><option value="black">Black</option><option value="custom">Custom</option></select>
+        <input type="color" id="coColor" class="hidden" value="#ff2fd6" title="Outline colour">
+        <input type="range" id="coThick" min="1" max="40" value="12" title="Outline thickness">
+      </div>
+      <label class="check"><input type="checkbox" id="coHide" checked> Hide the original picture layer</label>
+    </div>
+    <div class="co-foot">
+      <span class="hint co-status" id="coStatus"></span>
+      <button class="btn" id="coCancel">Cancel</button>
+      <button class="btn primary" id="coAdd">Add as Layer</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<div class="modal hidden" id="modal" role="dialog" aria-modal="true">
+  <div class="dialog">
+    <div class="dialog-title" id="modalTitle"></div>
+    <div class="dialog-body" id="modalBody"></div>
+    <div class="dialog-buttons" id="modalButtons"></div>
+  </div>
+</div>
+<input type="file" id="fileImages" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,image/*" multiple hidden>
+<input type="file" id="fileProject" accept=".shellcraft,.ipodinsert" hidden>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

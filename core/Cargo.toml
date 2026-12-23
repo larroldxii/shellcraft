@@ -1,0 +1,21 @@
+[package]
+name = "shellcraft-core"
+version = "0.1.0"
+edition = "2021"
+description = "Cut geometry, layout and print/PNG/SVG export for Shellcraft"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23.1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
+miniz_oxide = "0.9.1"
+pdf-writer = "0.16.0"
+png = "0.18.1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+sha2 = "0.11.3"
+tiny-skia = "0.12.0"
+tract-linalg = { version = "0.23.12", features = ["multithread-mm"] }
+tract-onnx = "0.23.12"

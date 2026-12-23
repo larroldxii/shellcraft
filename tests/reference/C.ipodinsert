@@ -1,0 +1,106 @@
+{
+ "app": "iPod Insert Designer",
+ "version": 4,
+ "preset": "iPod Video (5th / 5.5th gen)",
+ "geometry": {
+  "name": "iPod Video (5th / 5.5th gen)",
+  "note": "30 / 60 / 80 GB, 2005-2007. Screen and wheel positions are from Apple's dimensional drawings. The outline is a known-good community size - print a fit test first.",
+  "face_w": 61.8,
+  "face_h": 103.5,
+  "face_r": 6.0,
+  "insert_x": 1.0,
+  "insert_y": 0.5,
+  "insert_w": 59.8,
+  "insert_h": 102.5,
+  "insert_r": 5.0,
+  "screen_x": 4.69,
+  "screen_y": 4.69,
+  "screen_w": 52.42,
+  "screen_h": 39.94,
+  "screen_r": 1.6,
+  "lcd_x": 5.94,
+  "lcd_y": 5.94,
+  "lcd_w": 49.92,
+  "lcd_h": 37.44,
+  "wheel_cx": 30.9,
+  "wheel_cy": 73.07,
+  "wheel_d": 38.6,
+  "wheel_outer_d": 38.0,
+  "button_d": 13.7,
+  "lower_top": 50.5,
+  "button_piece_d": 13.2,
+  "wheel_piece_d": 37.6,
+  "wheel_piece_hole_d": 14.3,
+  "lower_side": 3.9,
+  "lower_bottom": 100.6,
+  "lower_r": 2.5
+ },
+ "options": {
+  "bleed": 1.5,
+  "outline_inset": 0.0,
+  "screen_grow": 0.0,
+  "wheel_grow": 0.0,
+  "coverage": "lower",
+  "lower_fit": "frame",
+  "wheel_hole": false,
+  "button_piece": true,
+  "wheel_piece": true
+ },
+ "stacks": {
+  "panel": [
+   {
+    "name": "photo",
+    "path": "photo.jpg",
+    "relpath": "photo.jpg",
+    "placement": {
+     "cx": 30.9,
+     "cy": 75.55,
+     "scale": 0.03166666666666667,
+     "rotation": -12,
+     "flip_h": false,
+     "flip_v": false
+    },
+    "opacity": 1.0,
+    "visible": true
+   }
+  ],
+  "wheel": [],
+  "button": [
+   {
+    "name": "sticker",
+    "path": "sticker.png",
+    "relpath": "sticker.png",
+    "placement": {
+     "cx": 30.9,
+     "cy": 73.07,
+     "scale": 0.054,
+     "rotation": 0.0,
+     "flip_h": false,
+     "flip_v": false
+    },
+    "opacity": 1.0,
+    "visible": true
+   }
+  ]
+ },
+ "selected": {
+  "panel": -1,
+  "wheel": -1,
+  "button": -1
+ },
+ "active": "panel",
+ "fill_background": false,
+ "background": "#ffffff",
+ "art_opacity": 1.0,
+ "print": {
+  "paper": "A4",
+  "copies": 1,
+  "guides": true,
+  "crop_marks": true,
+  "ruler": true,
+  "mirror": true,
+  "guide_color": "#ff00ff"
+ },
+ "png_dpi": 300,
+ "svg_art": true
+}
