@@ -159,9 +159,12 @@ pub struct Geometry {
     pub wheel_d: f64,
     pub wheel_outer_d: f64,
     pub button_d: f64,
-    /// Top cut line of the "Below screen only" shape.
+    /// Top cut line of the "Below screen only" shape, inside the metal frame.
     #[serde(default = "d_lower_top")]
     pub lower_top: f64,
+    /// The same at full shell width. Missing in projects from before 0.1.2, which used `lower_top` for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_top_shell: Option<f64>,
     /// Printed circle for the centre button (a little under the 13.7 mm button so it sits inside the rim).
     #[serde(default = "d_button_piece")]
     pub button_piece_d: f64,
@@ -194,7 +197,8 @@ pub const GEOMETRY_FIELDS: &[(&str, &[(&str, &str, &str)])] = &[
         ("insert_w", "Width", "Width of the insert."),
         ("insert_h", "Height", "Height of the insert."),
         ("insert_r", "Corner radius", "Corner radius of the insert."),
-        ("lower_top", "Top edge (below screen)", "Face top edge to the straight top cut of the 'Below screen only' shape."),
+        ("lower_top", "Top edge (inside frame)", "Face top edge to the straight top cut of the below-screen panel inside the metal frame."),
+        ("lower_top_shell", "Top edge (full width)", "Face top edge to the straight top cut of the below-screen panel at full shell width."),
         ("lower_side", "Frame side margin", "Face side edge to the metal frame's opening (below-screen panel inside the frame)."),
         ("lower_bottom", "Frame bottom edge", "Face top edge to the bottom of the metal frame's opening."),
         ("lower_r", "Frame corner radius", "Bottom corner radius of the metal frame's opening."),
@@ -233,7 +237,9 @@ pub const GEOMETRY_FIELDS: &[(&str, &[(&str, &str, &str)])] = &[
 //  - Insert outline: 59.8 x 102.5 mm (1.0 mm in from the sides, 0.5 mm from top/bottom), the size of a
 //    community insert reported to fit a 7th-gen clear front. Not from Apple: confirm with a fit-test print.
 //  - Wheel cutout: wheel opening + 0.25 mm per side so the paper never touches the wheel.
-//  - Below-screen top edge: 50.5 mm, measured from a photo of a clear-shell classic with a lower-panel insert
+//  - Below-screen top edge inside the metal frame: 55.5 mm, set by the user from their own iPod Video build. It is
+//    below the top of the wheel hole (about 53.8 mm), so the hole opens through the panel's top edge.
+//  - Below-screen top edge at full shell width: 50.5 mm, measured from a photo of a clear-shell classic with a lower-panel insert
 //    (referenced to the LCD pixel area and the 38 mm wheel). Roughly +/- 1 mm; the 5G uses the same value unverified.
 //  - Mid-frame opening below the screen (3.9 mm side margins, bottom at 100.6 mm): the area a user's lower-panel
 //    art filled in that same photo, i.e. the board area inside the metal frame's rim. Also roughly +/- 1 mm.
@@ -265,7 +271,8 @@ pub fn presets() -> Vec<Geometry> {
         wheel_d: 38.5,
         wheel_outer_d: 38.0,
         button_d: 13.7,
-        lower_top: 50.5,
+        lower_top: 55.5,
+        lower_top_shell: Some(50.5),
         button_piece_d: 13.2,
         wheel_piece_d: 37.6,
         wheel_piece_hole_d: 14.3,
@@ -419,7 +426,8 @@ pub fn cut_shapes(g: &Geometry, opts: &FitOptions) -> Shapes {
             }
         } else {
             let bottom = g.insert_y + g.insert_h;
-            RRect { x: g.insert_x, y: g.lower_top, w: g.insert_w, h: bottom - g.lower_top, r: g.insert_r, rt: Some(0.0) }
+            let top = g.lower_top_shell.unwrap_or(g.lower_top);
+            RRect { x: g.insert_x, y: top, w: g.insert_w, h: bottom - top, r: g.insert_r, rt: Some(0.0) }
         };
         (outline, None)
     } else {
@@ -471,7 +479,9 @@ pub fn check_shapes(s: &Shapes) -> Vec<String> {
     }
     if let Some(w) = s.wheel {
         let r = w.d / 2.0;
-        if w.cx - r < o.x || w.cx + r > o.x + o.w || w.cy - r < o.y || w.cy + r > o.y + o.h {
+        // On a below-screen panel (no screen cutout) the hole may open through the straight top edge.
+        let past_top = if s.screen.is_some() { w.cy - r < o.y } else { w.cy <= o.y };
+        if w.cx - r < o.x || w.cx + r > o.x + o.w || past_top || w.cy + r > o.y + o.h {
             problems.push("The wheel cutout extends past the insert outline.".to_string());
         }
         if let Some(sc) = s.screen {
@@ -524,4 +534,33 @@ pub fn svg_circle_path(c: &Circle) -> String {
     let f = fmt_num;
     let a = format!("A{} {} 0 1 1 ", f(r), f(r));
     format!("M{} {}{a}{} {}{a}{} {}Z", f(c.cx - r), f(c.cy), f(c.cx + r), f(c.cy), f(c.cx - r), f(c.cy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn below_screen_top_edges() {
+        for g in presets() {
+            let mut o = FitOptions { coverage: COVERAGE_LOWER.into(), ..Default::default() };
+            let s = cut_shapes(&g, &o);
+            assert_eq!(s.outline.y, 55.5, "inside the frame");
+            assert!(s.wheel.is_some() && check_shapes(&s).is_empty(), "{:?}", check_shapes(&s));
+            o.lower_fit = "shell".into();
+            assert_eq!(cut_shapes(&g, &o).outline.y, 50.5, "full shell width");
+        }
+    }
+
+    #[test]
+    fn older_projects_keep_their_top_edge() {
+        let mut v = serde_json::to_value(&presets()[0]).unwrap();
+        v["lower_top"] = 51.2.into();
+        v.as_object_mut().unwrap().remove("lower_top_shell");
+        let g: Geometry = serde_json::from_value(v).unwrap();
+        for fit in ["frame", "shell"] {
+            let o = FitOptions { coverage: COVERAGE_LOWER.into(), lower_fit: fit.into(), ..Default::default() };
+            assert_eq!(cut_shapes(&g, &o).outline.y, 51.2, "{fit}");
+        }
+    }
 }

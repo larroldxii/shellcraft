@@ -42,9 +42,10 @@ fn stem(p: &str) -> String {
 /// from disk (None on Android, where old projects' paths mean nothing).
 pub fn load(bytes: &[u8], dir: Option<&Path>, store: &ImageStore, read: &dyn Fn(&Path) -> Option<Vec<u8>>) -> Result<Loaded> {
     let data: Value = serde_json::from_slice(bytes).context("This isn't an iPod insert project")?;
-    let geometry: Geometry =
+    let mut geometry: Geometry =
         serde_json::from_value(data.get("geometry").cloned().ok_or_else(|| anyhow!("The project has no geometry"))?)
             .context("The project's geometry is unreadable")?;
+    geometry.lower_top_shell.get_or_insert(geometry.lower_top); // one value served both widths before 0.1.2
     let opts_v = data.get("options").cloned().unwrap_or(json!({}));
     let mut options: FitOptions = serde_json::from_value(opts_v.clone()).context("The project's options are unreadable")?;
     if opts_v.get("lower_fit").is_none() {

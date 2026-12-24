@@ -158,7 +158,7 @@ function syncAll() {
   const lower = o.coverage === 'lower';
   $('lowerRows').classList.toggle('hidden', !lower);
   $('frameRows').classList.toggle('hidden', o.lower_fit !== 'frame');
-  $('lowerTop').value = round(g.lower_top);
+  $('lowerTop').value = round(o.lower_fit === 'frame' ? g.lower_top : g.lower_top_shell);
   $('lowerFit').value = o.lower_fit;
   $('lowerSide').value = round(g.lower_side);
   $('lowerBottom').value = round(g.lower_bottom);
@@ -686,7 +686,7 @@ function bindControls() {
   const o = () => S.doc.options, g = () => S.doc.geometry;
   $('coverage').addEventListener('change', (e) => changeShape(() => { o().coverage = e.target.value; }));
   $('lowerFit').addEventListener('change', (e) => changeShape(() => { o().lower_fit = e.target.value; }));
-  num('lowerTop', (v) => { g().lower_top = v; });
+  num('lowerTop', (v) => { g()[o().lower_fit === 'frame' ? 'lower_top' : 'lower_top_shell'] = v; });
   num('lowerSide', (v) => { g().lower_side = v; });
   num('lowerBottom', (v) => { g().lower_bottom = v; });
   check('wheelHole', (v) => { o().wheel_hole = v; });

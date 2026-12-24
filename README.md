@@ -28,8 +28,8 @@ It's written in Rust with [Tauri](https://tauri.app): one codebase for both apps
 1. **Pick the model** at the top of the *Design* tab. Then choose the **Shape** on the *Fit* tab:
    - **Full face**: covers everything around the screen and the wheel, with a hole for each.
    - **Below screen only**: a panel that starts in a straight line under the screen, with an optional wheel hole. This is the common lower-panel insert.
-     - Set **Panel top edge** to where your shell's lower recess begins (default 50.5 mm from the top of the face, measured from a photo of a clear-shell classic, roughly ±1 mm).
-     - **Panel fits → Inside the metal frame** (the default) keeps the panel inside the opening of the metal mid-frame that holds the LCD and logic board. Defaults: 3.9 mm in from each side and a bottom edge at 100.6 mm (54.0 × 50.1 mm), adjustable with **Frame side margin** and **Frame bottom edge**. These come from the same photo, so check them with a fit test.
+     - Set **Panel top edge** to where your shell's lower recess begins (from the top of the face). Inside the metal frame the default is 55.5 mm, so the click-wheel hole opens through the panel's top edge. At full shell width it is 50.5 mm, measured from a photo of a clear-shell classic (roughly ±1 mm). Each width keeps its own value.
+     - **Panel fits → Inside the metal frame** (the default) keeps the panel inside the opening of the metal mid-frame that holds the LCD and logic board. Defaults: 3.9 mm in from each side and a bottom edge at 100.6 mm (54.0 × 45.1 mm), adjustable with **Frame side margin** and **Frame bottom edge**. These come from the same photo, so check them with a fit test.
      - **Full shell width** fills the whole inside of the clear shell instead (59.8 mm wide).
      - If your insert sits behind the click-wheel assembly, turn off **Cut a hole for the click wheel**.
 2. **Add pictures** with **Add image…**, from the web with **Link…**, or (on Windows) by dropping them on the preview. Each picture is a **layer**. See [Pictures from the web](#pictures-from-the-web).
@@ -145,7 +145,8 @@ All values are in mm, seen from the front, measured from the top-left corner of 
 | LCD pixel area (preview only) | 49.92 × 37.44, centred | same | 320 × 240 px at Apple's 0.156 mm dot pitch |
 | **Insert outline** | 59.8 × 102.5, R5.0 at (1.0, 0.5) | same | Community insert reported to fit a 7th-gen clear shell. **Not from Apple.** |
 | **Wheel cutout** | Ø38.5 | Ø38.6 | Wheel opening + 0.25 mm clearance per side |
-| **Below-screen top edge** | 50.5 | 50.5 | Measured from a photo of a clear-shell classic (about ±1 mm). Not checked on a 5G |
+| **Below-screen top edge**, inside the frame | 55.5 | 55.5 | Set from an iPod Video build. Not checked on a classic |
+| **Below-screen top edge**, full shell width | 50.5 | 50.5 | Measured from a photo of a clear-shell classic (about ±1 mm). Not checked on a 5G |
 | **Metal-frame opening** (below-screen panel) | 3.9 mm side margins, bottom at 100.6, R2.5 | same | Same photo: the area the insert's art filled inside the frame rim (about ±1 mm). Not checked on a 5G |
 
 The Apple values come from the dimensional drawings in Apple's *Case Design Guidelines for Apple Devices* (Release R11):

@@ -138,6 +138,12 @@ export async function run(dir, api) {
     $('coverage').value = 'lower'; fire($('coverage'));
     await wait(300);
     ok(S.layout.shapes.outline.y === S.doc.geometry.lower_top && !S.layout.shapes.screen, 'Below screen only shape');
+    ok(S.layout.shapes.outline.y === 55.5 && $('lowerTop').value === '55.5' && $('problems').classList.contains('hidden'), 'panel inside the frame starts at 55.5 mm, no warning');
+    $('lowerFit').value = 'shell'; fire($('lowerFit'));
+    await wait(300);
+    ok(S.layout.shapes.outline.y === 50.5 && $('lowerTop').value === '50.5', 'full shell width keeps its own top edge');
+    $('lowerFit').value = 'frame'; fire($('lowerFit'));
+    await wait(300);
     ok(!$('lowerRows').classList.contains('hidden') && $('screenGrowRow').classList.contains('hidden'), 'panel rows shown, screen grow hidden');
     const wantLower = fitPlacement(photo, base.placement, pieceArea(S.doc, S.layout.shapes, 'panel'), 'cover');
     ok(near(S.doc.stacks.panel[0].placement.scale, wantLower.scale), 'filled bottom picture re-covers the new shape');
