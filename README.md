@@ -9,7 +9,7 @@ Supported models:
 | iPod classic (6th / 6.5th / 7th gen) | 80 / 120 / 160 GB, 2007–2009 |
 | iPod Video (5th / 5.5th gen) | 30 / 60 / 80 GB, 2005–2007 |
 
-It's written in Rust with [Tauri](https://tauri.app): one codebase for both apps. The cut geometry, the AI cut-out and every export (PDF, PNG, SVG) run in Rust; the window is a web page (`ui\`).
+The Windows app is written in Rust with [Tauri](https://tauri.app): the cut geometry, the AI cut-out and every export (PDF, PNG, SVG) run in Rust; the window is a web page (`ui\`). The Android app is written in Kotlin with Jetpack Compose (`android\`). Both read and write the same projects, and both are checked against the same reference files (`tests\reference\`), so a design cuts and prints the same from either.
 
 *iPod is a trademark of Apple Inc. Shellcraft is an independent project, not made by or affiliated with Apple.*
 
@@ -35,7 +35,7 @@ It's written in Rust with [Tauri](https://tauri.app): one codebase for both apps
 2. **Add pictures** with **Add image…**, from the web with **Link…**, or (on Windows) by dropping them on the preview. Each picture is a **layer**. See [Pictures from the web](#pictures-from-the-web).
    - The insert, the click wheel and the centre button each have their **own layers**. Switch with the **Insert / Click wheel / Centre button** buttons above the list, or click that piece in the preview.
    - A piece's first picture fills it; later ones come in at sticker size.
-   - Reorder with ▲/▼, show or hide with the eye, rename by double-clicking, and use **Duplicate** or **Delete**. **Undo** (Ctrl+Z) takes back anything, deleting included.
+   - Reorder with ▲/▼, show or hide with the eye, rename by double-clicking (on Android: the pencil button), and use **Duplicate** or **Delete**. **Undo** (Ctrl+Z) takes back anything, deleting included.
 3. **Position the selected layer.** Click a picture in the preview to select it (the blue dashed box shows the selection).
    - Windows: drag to move, scroll to zoom (Shift for fine steps), Ctrl+scroll to rotate, arrow keys to nudge, double-click to fill.
    - Android: drag with one finger to move; use two fingers to zoom and rotate.
@@ -61,7 +61,7 @@ Press **Link…** (Ctrl+L) and paste an address. It can be:
 
 On Windows you can also press **Ctrl+V** anywhere to paste a link or a copied picture, or drag a picture from a web page onto the preview.
 
-The picture is downloaded once (up to 60 MB) and stored in the project, so the design keeps working if the page goes away. PNG, JPEG, WebP, BMP, GIF and TIFF work; SVG, AVIF and HEIC don't. Some sites refuse downloads from apps, and Shellcraft says so: save the picture and add the file instead. Check the print resolution, since web pictures are often small.
+The picture is downloaded once (up to 60 MB) and stored in the project, so the design keeps working if the page goes away. PNG, JPEG, WebP, BMP, GIF and TIFF work; SVG doesn't. HEIC and AVIF open on Android phones that support them (they're stored as JPEG or PNG, so the project still opens on Windows), but not on Windows. Some sites refuse downloads from apps, and Shellcraft says so: save the picture and add the file instead. Check the print resolution, since web pictures are often small.
 
 ### AI Cut-Out (stickers)
 
@@ -74,7 +74,7 @@ The AI runs on your computer or phone; nothing is uploaded. The models download 
 - **Tap to select** ([MobileSAM](https://github.com/ChaoningZhang/MobileSAM) encoder with the [Segment Anything](https://github.com/facebookresearch/segment-anything) decoder): about 45 MB.
 - **Auto-select subject** ([ISNet / DIS](https://github.com/xuebinqin/DIS)): about 180 MB.
 
-They come from the [rembg](https://github.com/danielgatis/rembg) project's releases and run with [tract](https://github.com/sonos/tract). On Windows, models the earlier Python version downloaded are used as they are.
+They come from the [rembg](https://github.com/danielgatis/rembg) project's releases and run with [tract](https://github.com/sonos/tract) on Windows and [ONNX Runtime](https://onnxruntime.ai) on Android. On Windows, models the earlier Python version downloaded are used as they are.
 
 ### Click wheel and centre button pieces
 
@@ -92,9 +92,9 @@ Each piece prints only its own layers, so nothing on the insert spills onto the 
 
 ### Projects
 
-*Save* writes a `.shellcraft` project with every layer, the options and any geometry edits. Each picture (AI cut-outs included) is stored inside the project once, so a project keeps working after the photos are moved, and opens on a phone too. `.ipodinsert` projects from the earlier Python version (iPod Insert Designer) open as well; their pictures are found by their saved path or next to the project.
+*Save* writes a `.shellcraft` project with every layer, the options and any geometry edits. Each picture (AI cut-outs included) is stored inside the project once, so a project keeps working after the photos are moved, and opens on a phone too. `.ipodinsert` projects from the earlier Python version (iPod Insert Designer) open as well; on Windows their pictures are found by their saved path or next to the project. A phone can't look there, so open an old project on Windows and save it as `.shellcraft` to take it along with its pictures.
 
-The app remembers your print settings, preview look and last folder between launches, and asks before closing with unsaved changes.
+The app remembers your print settings, preview look and last folder between launches, and asks before closing with unsaved changes. On Android there's nothing to ask: the design is kept as you left it, saved or not, until you open or start another one.
 
 ### Exports
 
@@ -113,22 +113,22 @@ The PNG and SVG share the same canvas: outline plus bleed, with the origin at it
 
 ## Build it
 
-You need Rust (https://rustup.rs, MSVC toolchain) and the Tauri CLI:
+For the Windows app you need Rust (https://rustup.rs, MSVC toolchain) and the Tauri CLI:
 
 ```
 cargo install tauri-cli --version "^2" --locked
 ```
 
 - **Windows:** `powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1` puts the installer and the standalone exe in `dist\`.
-- **Android:** needs a JDK 17, the Android SDK + NDK 27 and the Rust Android targets (`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`). Then `powershell -ExecutionPolicy Bypass -File scripts\build-android.ps1` puts the APK in `dist\` (add `-Emulator` to include x86_64 for the emulator). The first run makes a signing key in `signing\`: keep it safe and private, because Android only installs an update over the app when it's signed with the same key.
-- **Try it while developing:** `cargo run -p shellcraft`.
+- **Android:** needs a JDK 17 or later and the Android SDK (no Rust). Then `powershell -ExecutionPolicy Bypass -File scripts\build-android.ps1` puts the APK in `dist\` (add `-Emulator` to include x86_64 for the emulator). The first run makes a signing key in `signing\`: keep it safe and private, because Android only installs an update over the app when it's signed with the same key.
+- **Try it while developing:** `cargo run -p shellcraft` (Windows), or open `android\` in Android Studio. `gradlew testDebugUnitTest` in `android\` runs the Android app's checks; pictures of its screens and exports end up in `android\app\build\test-output`.
 
 | Folder | What's in it |
 |---|---|
 | `core\` | The engine: cut geometry (`geometry.rs`), projects (`project.rs`), the PDF (`pdf.rs`), PNG (`raster.rs`) and SVG (`svg.rs`) exports, pictures from links (`fetch.rs`) and the AI cut-out (`cutout.rs`) |
-| `app\` | The Tauri app shared by Windows and Android (`src\lib.rs`), its settings and icons |
-| `ui\` | The window: `index.html`, `styles.css` and `js\` (the preview is `preview.js`) |
-| `android-src\` | The Android activity and Gradle file, copied into `app\gen\android` by the build script |
+| `app\` | The Windows app (`src\lib.rs`), its settings and icons |
+| `ui\` | The Windows app's window: `index.html`, `styles.css` and `js\` (the preview is `preview.js`) |
+| `android\` | The Android app: the engine (`core\`), the state (`Editor.kt`) and the screens (`ui\`), under `app\src\main\java\com\shellcraft\studio` |
 
 `core\examples\parity.rs` and `cutout_parity.rs` check the engine against reference output from the earlier Python version (shapes, PNG, PDF, SVG and cut-out masks). Starting the app with `SHELLCRAFT_SELFTEST=<folder>` (holding `photo.jpg`, `sticker.png` and an old `A.ipodinsert` project) runs `ui\js\selftest.js`, which clicks, drags, pinches and cuts out through the app and exports everything into `<folder>\out` (its link checks need the internet). `cargo run -p shellcraft-core --example fetch_link -- <link>` tries a link from the command line.
 
