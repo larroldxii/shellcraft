@@ -45,7 +45,7 @@ class ImageStore(private val dir: File) {
             val (w, h) = probe(file)
             val id = "i${next.getAndIncrement()}"
             val dst = File(dir, id)
-            if (!file.renameTo(dst)) throw IOException("Couldn't store the picture")
+            if (!file.renameTo(dst)) { file.copyTo(dst); file.delete() } // Windows (the tests) won't rename an open file
             return StoredImage(id, name, path, dst, w, h).also { map[id] = it }
         } catch (e: Throwable) {
             file.delete()

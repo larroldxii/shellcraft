@@ -49,6 +49,9 @@ class ScreenTest {
     @get:Rule(order = 1) val rule = createAndroidComposeRule<MainActivity>()
     private val ed get() = ViewModelProvider(rule.activity)[Editor::class.java]
 
+    /** Uri.fromFile takes a Windows path for one long file name. */
+    private fun uriOf(f: File) = Uri.parse(f.toURI().toString())
+
     private fun wait(what: String, done: () -> Boolean) {
         val end = System.currentTimeMillis() + 30_000
         do {
@@ -76,7 +79,7 @@ class ScreenTest {
         val l = openReference(name, store)
         val file = File(OUT, "screen-$name.shellcraft")
         file.outputStream().use { saveProject(l.doc, store, Extras(l.doc.geometry.name, emptyMap(), Piece.Panel, "clear", "white", PrintOptions(), 600, true), it) }
-        rule.runOnUiThread { ed.openProject(Uri.fromFile(file)) }
+        rule.runOnUiThread { ed.openProject(uriOf(file)) }
         settle()
         assertTrue(ed.message?.text.orEmpty(), ed.doc.allLayers.isNotEmpty())
     }
@@ -90,7 +93,7 @@ class ScreenTest {
 
     @Test fun picturesAddAsLayers() {
         settle()
-        rule.runOnUiThread { ed.addPictures(listOf(Uri.fromFile(File(REF, "photo.jpg")), Uri.fromFile(File(REF, "sticker.png")))) }
+        rule.runOnUiThread { ed.addPictures(listOf(uriOf(File(REF, "photo.jpg")), uriOf(File(REF, "sticker.png")))) }
         settle()
         val layers = ed.doc.layers(Piece.Panel)
         assertEquals(listOf("photo", "sticker"), layers.map { it.name })
@@ -105,7 +108,7 @@ class ScreenTest {
         assertEquals(2, ed.doc.allLayers.size)
 
         // A file that isn't a picture says so and adds nothing.
-        rule.runOnUiThread { ed.addPictures(listOf(Uri.fromFile(File(REF, "shapes.json")))) }
+        rule.runOnUiThread { ed.addPictures(listOf(uriOf(File(REF, "shapes.json")))) }
         settle()
         assertEquals(2, ed.doc.allLayers.size)
 
@@ -157,7 +160,7 @@ class ScreenTest {
 
     @Test fun cutOutOpensAndCloses() {
         settle()
-        rule.runOnUiThread { ed.addPictures(listOf(Uri.fromFile(File(REF, "photo.jpg")))) }
+        rule.runOnUiThread { ed.addPictures(listOf(uriOf(File(REF, "photo.jpg")))) }
         settle()
         rule.runOnUiThread { ed.message = null } // it lies over the buttons for a moment
         rule.onNodeWithText("AI Cut-Out").performScrollTo().performClick()

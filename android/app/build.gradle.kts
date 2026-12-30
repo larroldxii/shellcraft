@@ -72,7 +72,6 @@ android {
             it.systemProperty("robolectric.graphicsMode", "NATIVE")
             it.systemProperty("shellcraft.reference", rootDir.resolve("../tests/reference").absolutePath)
             it.systemProperty("shellcraft.out", layout.buildDirectory.dir("test-output").get().asFile.absolutePath)
-            System.getenv("SHELLCRAFT_MODELS")?.let { m -> it.systemProperty("shellcraft.models", m) }
             it.testLogging.showStandardStreams = true
         }
     }
