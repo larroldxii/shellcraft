@@ -14,17 +14,18 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::LineJoinStyle;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 
-use crate::doc::{mirror_around, paper_size, Affine, Document, PrintOptions, Rgba};
+use crate::doc::{mirror_around, paper_size, Adjust, Affine, Document, PrintOptions, Rgba};
 use crate::geometry::{RRect, COVERAGE_LOWER, MM_PER_INCH};
 use crate::images::{self, ImageStore};
 use crate::render::{
-    paint_print, sheet_cells, Path, Seg, Surface, FOOTER_H, LAYER_MAX_DPI, MARK_GAP, MARK_LEN, PAGE_MARGIN,
+    paint_print, sheet_cells, sheet_pack, Path, Seg, Surface, FOOTER_H, LAYER_MAX_DPI, MARK_GAP, MARK_LEN, PAGE_MARGIN,
 };
 
 const PT_PER_MM: f64 = 72.0 / MM_PER_INCH;
 
 struct ImgUse {
     id: String,
+    adjust: Adjust,
     name: String,
     w: f64,
     h: f64,
@@ -40,14 +41,14 @@ struct Res {
 }
 
 impl Res {
-    fn image(&mut self, id: &str, w: f64, h: f64, mm_per_px: f64) -> String {
+    fn image(&mut self, id: &str, adjust: &Adjust, w: f64, h: f64, mm_per_px: f64) -> String {
         let keep = (mm_per_px * LAYER_MAX_DPI / MM_PER_INCH).clamp(0.0, 1.0);
-        if let Some(u) = self.images.iter_mut().find(|u| u.id == id) {
+        if let Some(u) = self.images.iter_mut().find(|u| u.id == id && u.adjust == *adjust) {
             u.keep = u.keep.max(keep);
             return u.name.clone();
         }
         let name = format!("Im{}", self.images.len() + 1);
-        self.images.push(ImgUse { id: id.to_string(), name: name.clone(), w, h, keep });
+        self.images.push(ImgUse { id: id.to_string(), adjust: *adjust, name: name.clone(), w, h, keep });
         name
     }
 
@@ -159,11 +160,11 @@ impl Surface for PdfSurface {
         self.content.stroke();
     }
 
-    fn image(&mut self, id: &str, w: f64, h: f64, opacity: f64) {
+    fn image(&mut self, id: &str, w: f64, h: f64, opacity: f64, adjust: &Adjust) {
         if w <= 0.0 || h <= 0.0 || opacity <= 0.0 {
             return;
         }
-        let name = self.res.borrow_mut().image(id, w, h, self.ctm.scale_factor());
+        let name = self.res.borrow_mut().image(id, adjust, w, h, self.ctm.scale_factor());
         self.content.save_state();
         if opacity < 0.999 {
             let gs = self.res.borrow_mut().alpha(opacity);
@@ -243,13 +244,39 @@ fn deflate(data: &[u8]) -> Vec<u8> {
     compress_to_vec_zlib(data, 6)
 }
 
+/// Where each copy goes on the sheet: the design's index and its offset in mm, for those that fit.
+pub fn sheet_places(designs: &[(&Document, u32)], po: &PrintOptions, include_art: bool) -> Vec<(usize, (f64, f64))> {
+    let (page_w, page_h) = paper_size(&po.paper);
+    let bleed = |d: &Document| if include_art { d.options.bleed } else { 0.0 };
+    if let [(doc, copies)] = designs {
+        return sheet_cells(&doc.shapes(), bleed(doc), page_w, page_h, *copies, po.crop_marks).into_iter().map(|c| (0, c)).collect();
+    }
+    let mut which = Vec::new();
+    let mut boxes = Vec::new();
+    for (i, (doc, copies)) in designs.iter().enumerate() {
+        let b = doc.shapes().art_bounds(bleed(doc));
+        for _ in 0..*copies {
+            which.push(i);
+            boxes.push(b);
+        }
+    }
+    let at = sheet_pack(&boxes, page_w, page_h, po.crop_marks);
+    which.into_iter().zip(at).filter_map(|(i, p)| p.map(|p| (i, p))).collect()
+}
+
 /// Write a 1:1 print sheet. Returns the PDF and how many sets fit on the page.
 pub fn export_pdf(doc: &Document, store: &ImageStore, po: &PrintOptions, include_art: bool) -> Result<(Vec<u8>, usize)> {
+    export_sheet(&[(doc, po.copies)], store, po, include_art)
+}
+
+/// Write a 1:1 print sheet of one or more designs, each with its number of copies.
+pub fn export_sheet(designs: &[(&Document, u32)], store: &ImageStore, po: &PrintOptions, include_art: bool) -> Result<(Vec<u8>, usize)> {
     let (page_w, page_h) = paper_size(&po.paper);
-    let s = doc.shapes();
-    let bleed = if include_art { doc.options.bleed } else { 0.0 };
-    let bx = s.art_bounds(bleed);
-    let cells = sheet_cells(&s, bleed, page_w, page_h, po.copies, po.crop_marks);
+    let doc = designs.first().ok_or_else(|| anyhow::anyhow!("There's no design to print"))?.0;
+    let several = designs.len() > 1;
+    let cells = sheet_places(designs, po, include_art);
+    let bleed = if include_art { designs.iter().map(|(d, _)| d.options.bleed).fold(0.0, f64::max) } else { 0.0 };
+    let shapes: Vec<_> = designs.iter().map(|(d, _)| d.shapes()).collect();
     let mirror = po.mirror && include_art;
     let guides = (po.guides || !include_art).then(|| Rgba::hex(&po.guide_color));
 
@@ -258,18 +285,28 @@ pub fn export_pdf(doc: &Document, store: &ImageStore, po: &PrintOptions, include
     // Page points (y up) -> millimetres from the top-left corner (y down).
     p.content.transform([PT_PER_MM as f32, 0.0, 0.0, -PT_PER_MM as f32, 0.0, (page_h * PT_PER_MM) as f32]);
 
-    let mut name = doc.geometry.name.clone();
-    if doc.options.coverage == COVERAGE_LOWER {
+    let scale = po.correction();
+    if scale != 1.0 {
+        // About the middle of the page, as printers scale.
+        let (cx, cy) = (page_w / 2.0, page_h / 2.0);
+        p.transform(Affine::translate(cx, cy).then(Affine::scale(scale, scale)).then(Affine::translate(-cx, -cy)));
+    }
+
+    let mut name = if several { "Shellcraft".to_string() } else { doc.geometry.name.clone() };
+    if !several && doc.options.coverage == COVERAGE_LOWER {
         name += " - below-screen panel";
     }
-    let title = if include_art { format!("{name} - art insert") } else { format!("{name} - FIT TEST (plain paper)") };
+    let mut title = if several { format!("{name} - {} designs", designs.len()) } else if include_art { format!("{name} - art insert") } else { format!("{name} - FIT TEST (plain paper)") };
+    if scale != 1.0 {
+        title += &format!(" (scaled to {:.1}% for your printer)", scale * 100.0);
+    }
     p.text(PAGE_MARGIN, PAGE_MARGIN + 2.25 + 0.35 * 3.2, 3.2, true, &title);
     let mut detail = if po.guides || !include_art {
         "Cut on the coloured lines.".to_string()
     } else {
         "Cut lines are off - use the SVG or crop marks.".to_string()
     };
-    let pieces: Vec<&str> = [("click-wheel ring", s.wheel_piece.is_some()), ("centre-button circle", s.button.is_some())]
+    let pieces: Vec<&str> = [("click-wheel ring", shapes.iter().any(|s| s.wheel_piece.is_some())), ("centre-button circle", shapes.iter().any(|s| s.button.is_some()))]
         .iter()
         .filter(|(_, on)| *on)
         .map(|(n, _)| *n)
@@ -285,11 +322,13 @@ pub fn export_pdf(doc: &Document, store: &ImageStore, po: &PrintOptions, include
     }
     p.text(PAGE_MARGIN, PAGE_MARGIN + 4.8 + 2.0 + 0.35 * 2.4, 2.4, false, &detail);
 
-    for &(ox, oy) in &cells {
+    for &(i, (ox, oy)) in &cells {
+        let (doc, s) = (designs[i].0, &shapes[i]);
+        let bleed = if include_art { doc.options.bleed } else { 0.0 };
         p.save();
         p.transform(Affine::translate(ox, oy));
         if mirror {
-            p.transform(mirror_around(bx.cx()));
+            p.transform(mirror_around(s.art_bounds(bleed).cx()));
         }
         paint_print(&mut p, store, doc, bleed, include_art, guides);
         if po.crop_marks {
@@ -360,7 +399,8 @@ pub fn export_pdf(doc: &Document, store: &ImageStore, po: &PrintOptions, include
             ((u.w * u.keep).ceil() as u32).clamp(1, full.width()),
             ((u.h * u.keep).ceil() as u32).clamp(1, full.height()),
         );
-        let img = images::resized(&full, tw, th);
+        let mut img = images::resized(&full, tw, th);
+        u.adjust.apply(&mut img);
         drop(full);
         let opaque = img.pixels().all(|p| p[3] == 255);
         if opaque {

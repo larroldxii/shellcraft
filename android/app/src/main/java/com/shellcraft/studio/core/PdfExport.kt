@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.Locale
 import java.util.zip.DeflaterOutputStream
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -56,14 +57,14 @@ private class PdfFile(private val out: OutputStream) {
 private fun deflate(b: ByteArray): ByteArray = ByteArrayOutputStream().also { o -> DeflaterOutputStream(o).use { it.write(b) } }.toByteArray()
 
 private class PdfSurface(private val store: ImageStore) : Surface {
-    class Use(val image: StoredImage, val name: String) {
+    class Use(val image: StoredImage, val adjust: Adjust, val name: String) {
         /** Fraction of the picture's pixels needed for 600 DPI at the largest size it's printed. */
         var keep = 0.0
     }
     class Form(val name: String, val body: String, val bounds: RRect)
 
     val sb = StringBuilder()
-    val images = LinkedHashMap<String, Use>()
+    val images = LinkedHashMap<Pair<String, Adjust>, Use>()
     val alphas = LinkedHashMap<Int, String>()
     val forms = ArrayList<Form>()
 
@@ -87,7 +88,7 @@ private class PdfSurface(private val store: ImageStore) : Surface {
             append(matrix(Affine.translate(dx, dy)))
             for (l in layers) {
                 val img = store[l.image] ?: continue
-                val use = images.getOrPut(l.image) { Use(img, "Im${images.size + 1}") }
+                val use = images.getOrPut(l.image to l.adjust) { Use(img, l.adjust, "Im${images.size + 1}") }
                 use.keep = maxOf(use.keep, (l.placement.scale * LAYER_MAX_DPI / MM_PER_INCH).coerceIn(0.0, 1.0))
                 append("q\n").append(matrix(l.placement.transform()))
                 if (l.opacity < 0.999) append("/${alpha(l.opacity)} gs\n")
@@ -148,33 +149,47 @@ private fun PdfSurface.ruler(x: Double, y: Double) {
 }
 
 /** Write a 1:1 print sheet ([art] false: the fit test). Returns how many sets fit on the page. */
-fun exportPdf(doc: Document, store: ImageStore, po: PrintOptions, art: Boolean, out: OutputStream): Int {
-    val s = doc.shapes
-    val bleed = if (art) doc.options.bleed else 0.0
-    val bx = s.artBounds(bleed)
-    val cells = sheetCells(s, bleed, po.paper, po.copies, po.cropMarks)
+fun exportPdf(doc: Document, store: ImageStore, po: PrintOptions, art: Boolean, out: OutputStream) =
+    exportSheet(listOf(SheetDesign(doc, po.copies)), store, po, art, out)
+
+/** The same with one or more designs, each with its number of copies. */
+fun exportSheet(designs: List<SheetDesign>, store: ImageStore, po: PrintOptions, art: Boolean, out: OutputStream): Int {
+    val doc = designs[0].doc
+    val several = designs.size > 1
+    val cells = sheetPlaces(designs, po, art)
+    val bleed = if (art) designs.maxOf { it.doc.options.bleed } else 0.0
     val mirror = po.mirror && art
     val guides = if (po.guides || !art) parseColor(po.guideColor) else null
 
     val p = PdfSurface(store)
     // Page points (y up) -> millimetres from the top-left corner (y down).
     p.sb.append(matrix(Affine(PT_PER_MM, 0.0, 0.0, -PT_PER_MM, 0.0, po.paper.h * PT_PER_MM)))
+    val scale = po.correction
+    if (scale != 1.0) { // about the middle of the page, as printers scale
+        val cx = po.paper.w / 2
+        val cy = po.paper.h / 2
+        p.sb.append(matrix(Affine.translate(cx, cy).then(Affine.scale(scale, scale)).then(Affine.translate(-cx, -cy))))
+    }
     val name = doc.geometry.name + if (doc.options.coverage == Coverage.Lower) " - below-screen panel" else ""
-    p.text(PAGE_MARGIN, PAGE_MARGIN + 2.25 + 0.35 * 3.2, 3.2, if (art) "$name - art insert" else "$name - FIT TEST (plain paper)", bold = true)
+    val heading = if (several) "Shellcraft - ${designs.size} designs" else if (art) "$name - art insert" else "$name - FIT TEST (plain paper)"
+    val note = if (scale == 1.0) "" else " (scaled to ${"%.1f".format(Locale.ROOT, scale * 100)}% for your printer)"
+    p.text(PAGE_MARGIN, PAGE_MARGIN + 2.25 + 0.35 * 3.2, 3.2, heading + note, bold = true)
     p.text(PAGE_MARGIN, PAGE_MARGIN + 4.8 + 2.0 + 0.35 * 2.4, 2.4, buildString {
         append(if (guides != null) "Cut on the coloured lines." else "Cut lines are off - use the SVG or crop marks.")
-        val pieces = listOfNotNull("click-wheel ring".takeIf { s.wheelPiece != null }, "centre-button circle".takeIf { s.button != null })
+        val pieces = listOfNotNull("click-wheel ring".takeIf { designs.any { it.doc.shapes.wheelPiece != null } }, "centre-button circle".takeIf { designs.any { it.doc.shapes.button != null } })
         if (pieces.isNotEmpty()) append("  Extra pieces: ${pieces.joinToString(" and ")}.")
         if (art && bleed > 0) append("  Artwork bleeds ${fmtNum(bleed)} mm past each cut line.")
         if (mirror) append("  MIRRORED for reverse printing on film.")
     })
-    for (cell in cells) {
+    for ((i, cell) in cells) {
+        val d = designs[i].doc
+        val own = if (art) d.options.bleed else 0.0
         p.op("q")
         p.sb.append(matrix(Affine.translate(cell.x, cell.y)))
-        if (mirror) p.sb.append(matrix(Affine.mirrorAround(bx.cx)))
-        p.paintPrint(doc, bleed, art, guides)
+        if (mirror) p.sb.append(matrix(Affine.mirrorAround(d.shapes.artBounds(own).cx)))
+        p.paintPrint(d, own, art, guides)
         // Inside the mirror, so the marks follow the insert when the art bounds aren't centred on it.
-        if (po.cropMarks) p.cropMarks(s.outline, bleed)
+        if (po.cropMarks) p.cropMarks(d.shapes.outline, own)
         p.op("Q")
     }
     if (po.ruler) {
@@ -218,7 +233,7 @@ private fun PdfFile.picture(id: Int, use: PdfSurface.Use) {
     val img = use.image
     val w = ceil(img.width * use.keep).toInt().coerceIn(1, img.width)
     val h = ceil(img.height * use.keep).toInt().coerceIn(1, img.height)
-    val bmp = img.decode(w, h)
+    val bmp = use.adjust.apply(img.decode(w, h))
     val dict = "/Type /XObject /Subtype /Image /Width $w /Height $h /BitsPerComponent 8 /Interpolate true"
     val row = IntArray(w)
     val seeThrough = bmp.hasAlpha() && (0 until h).any { y -> bmp.getPixels(row, 0, w, 0, y, w, 1); row.any { it ushr 24 != 255 } }

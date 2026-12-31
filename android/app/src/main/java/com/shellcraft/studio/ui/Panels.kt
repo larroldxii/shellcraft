@@ -59,7 +59,10 @@ fun ColumnScope.DesignPane(ed: Editor, addImages: () -> Unit) {
             Btn("Add image", addImages, Modifier.weight(1f), Icons.image, primary = true)
             Btn("From a link", { ed.dialog = Dialog.Link }, Modifier.weight(1f), Icons.link)
         }
-        Btn("AI Cut-Out", ed::openCutout, Modifier.fillMaxWidth(), Icons.sparkle, enabled = now.layer != null)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Add text", { ed.dialog = Dialog.Text(edit = false) }, Modifier.weight(1f), Icons.text)
+            Btn("AI Cut-Out", ed::openCutout, Modifier.weight(1f), Icons.sparkle, enabled = now.layer != null)
+        }
         val stack = doc.layers(now.active)
         if (stack.isEmpty()) Hint("No pictures on the ${now.active.label.lowercase()} yet.")
         for (i in stack.indices.reversed()) LayerRow(ed, i, stack[i], i == now.index) // top layer first
@@ -72,10 +75,12 @@ fun ColumnScope.DesignPane(ed: Editor, addImages: () -> Unit) {
             Box(Modifier.weight(1f))
             IconBtn(Icons.trash, "Delete layer", ed::deleteLayer, enabled = has, tint = Ink.red)
         }
+        if (now.layer?.text != null) Btn("Edit text", { ed.dialog = Dialog.Text(edit = true) }, Modifier.fillMaxWidth(), Icons.text)
         PercentSlider("Layer opacity", now.layer?.opacity ?: 1.0, enabled = has, done = ed::commit) { v -> ed.updateSelected { it.copy(opacity = v) } }
         LayerInfo(ed)
     }
     Position(ed)
+    AdjustCard(ed)
     Card("Background and fade") {
         Line("Background") {
             Choice(listOf(false to "Transparent", true to "Solid colour"), doc.fillBackground, Modifier.width(150.dp), "Background") { on -> ed.change { it.copy(fillBackground = on) } }
@@ -108,7 +113,7 @@ private fun LayerInfo(ed: Editor) {
     val (verdict, color) = when {
         dpi >= 300 -> "sharp" to Ink.green
         dpi >= 200 -> "good" to Ink.green
-        dpi >= 150 -> "OK, slightly soft" to Ink.amber
+        dpi >= BLURRY_DPI -> "OK, slightly soft" to Ink.amber
         else -> "low, will print blurry" to Ink.red
     }
     Hint("${pic.width} × ${pic.height} px, prints at ${dpi.roundToInt()} DPI ($verdict)", color)
@@ -149,6 +154,21 @@ private fun Position(ed: Editor) = Card("Position of the selected layer") {
     Hint("Tap a picture to select it. Drag to move it; use two fingers to zoom and rotate it.")
 }
 
+@Composable
+private fun AdjustCard(ed: Editor) = Card("Adjust the selected layer") {
+    val l = ed.now.layer
+    val a = l?.adjust ?: Adjust.NONE
+    fun set(v: Adjust) = ed.updateSelected { it.copy(adjust = v) }
+    AdjustSlider("Brightness", a.brightness, l != null, ed::commit) { set(a.copy(brightness = it)) }
+    AdjustSlider("Contrast", a.contrast, l != null, ed::commit) { set(a.copy(contrast = it)) }
+    AdjustSlider("Saturation", a.saturation, l != null, ed::commit) { set(a.copy(saturation = it)) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Btn("Black and white", { set(a.copy(saturation = -100.0)); ed.commit() }, Modifier.weight(1f), enabled = l != null)
+        Btn("Reset", { set(Adjust.NONE); ed.commit() }, Modifier.weight(1f), enabled = !a.none)
+    }
+    Hint("Prints often come out darker than the screen: a little more brightness helps.")
+}
+
 // ---------------------------------------------------------------- Fit
 
 private val MM = 0.0..200.0
@@ -184,6 +204,20 @@ fun ColumnScope.FitPane(ed: Editor) {
         for (p in doc.shapes.problems()) Hint(p, Ink.red)
         Hint("Print a fit test first. Too tight: raise Outline inset. Screen edge covered: raise Screen cutout grow. Paper touching the wheel: raise Wheel cutout grow.")
     }
+    Card("Saved fits") {
+        val fits = ed.prefs.fits
+        var picked by rememberSaveable { mutableStateOf("") }
+        val fit = fits.firstOrNull { it.name == picked } ?: fits.firstOrNull()
+        if (fit != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Choice(fits.map { it.name to it.name }, fit.name, Modifier.weight(1f), "Saved fits") { picked = it }
+                Btn("Use", { ed.useFit(fit) }, primary = true)
+                IconBtn(Icons.trash, "Delete the fit", { ed.deleteFit(fit) }, tint = Ink.red)
+            }
+        }
+        Btn("Save this fit", { ed.dialog = Dialog.SaveFit }, Modifier.fillMaxWidth())
+        Hint("Once a fit test is right, save its adjustments and use them in your next design.")
+    }
     Card("Click wheel and centre button pieces") {
         Check("Print a click-wheel ring", o.wheelPiece) { v -> set { it.copy(wheelPiece = v) } }
         NumberLine("Ring diameter", g.wheelPieceD, 10.0..45.0, enabled = o.wheelPiece, done = ed::commit) { v -> geometry { it.copy(wheelPieceD = v) } }
@@ -209,7 +243,7 @@ fun ColumnScope.FitPane(ed: Editor) {
 // ---------------------------------------------------------------- Print
 
 @Composable
-fun ColumnScope.PrintPane(ed: Editor) {
+fun ColumnScope.PrintPane(ed: Editor, addProject: () -> Unit) {
     val prefs = ed.prefs
     val p = prefs.print
     val doc = ed.doc
@@ -217,21 +251,40 @@ fun ColumnScope.PrintPane(ed: Editor) {
     val capacity = remember(doc.shapes, doc.options.bleed, p.paper, p.cropMarks) { sheetCapacity(doc.shapes, doc.options.bleed, p.paper, p.cropMarks) }
     Card("Sheet") {
         Line("Paper") { Choice(Paper.entries.map { it to it.name }, p.paper, Modifier.width(118.dp), "Paper") { set(p.copy(paper = it)) } }
-        Line("Copies (up to $capacity fit on a sheet)") {
+        Line(if (ed.sheet.isEmpty()) "Copies (up to $capacity fit on a sheet)" else "Copies of this design") {
             NumberBox("Copies", p.copies.toDouble(), Modifier.width(118.dp), "", 0, range = 1.0..12.0, done = {}) { set(p.copy(copies = it.toInt())) }
         }
         Check("Print cut lines", p.guides) { set(p.copy(guides = it)) }
         Line("Cut line colour") { ColorButton("Cut line colour", p.guideColor) { set(p.copy(guideColor = it)) } }
         Check("Crop marks", p.cropMarks) { set(p.copy(cropMarks = it)) }
         Check("Calibration ruler (50 mm / 2 in)", p.ruler) { set(p.copy(ruler = it)) }
+        Line("Printer correction: " + if (prefs.sheet.correction == 1.0) "none" else "%.1f%%".format(prefs.sheet.correction * 100)) { Btn("Set", { ed.dialog = Dialog.Bar }) }
         Check("Mirror (reverse-print on transparency film)", p.mirror) { set(p.copy(mirror = it)) }
     }
     val idle = ed.busy == null
+    Card("Other designs on this sheet") {
+        ed.sheet.forEachIndexed { i, s ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(s.name, Modifier.weight(1f), fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NumberBox("Copies of ${s.name}", s.copies.toDouble(), Modifier.width(80.dp), "", 0, range = 1.0..12.0, done = {}) { ed.sheetCopies(i, it.toInt()) }
+                IconBtn(Icons.trash, "Take ${s.name} off the sheet", { ed.offSheet(i) }, tint = Ink.red)
+            }
+        }
+        if (ed.sheet.isNotEmpty()) {
+            val designs = ed.designs
+            val want = designs.sumOf { it.copies }
+            val fits = remember(doc.shapes, doc.options.bleed, p.paper, p.cropMarks, p.copies, ed.sheet) { sheetPlaces(designs, p, true).size }
+            if (fits < want) Hint("Only $fits of $want copies fit on ${p.paper}.", Ink.amber) else Hint("All $want copies fit on ${p.paper}.")
+        }
+        Btn("Add a project", addProject, Modifier.fillMaxWidth(), enabled = idle)
+        Hint("Prints saved projects next to this design, to use up the sheet. Each keeps its own shape and fit. The list is for now only: it isn't saved.")
+    }
     Card("Export") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("Fit-test PDF", { ed.export(ExportKind.Fit) }, Modifier.weight(1f), Icons.scissors, enabled = idle)
             Btn("Print PDF", { ed.export(ExportKind.Pdf) }, Modifier.weight(1f), Icons.print, primary = true, enabled = idle)
         }
+        Btn("Print from this phone", { ed.export(ExportKind.Print) }, Modifier.fillMaxWidth(), Icons.print, enabled = idle)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Btn("Export PNG", { ed.export(ExportKind.Png) }, Modifier.weight(1f), enabled = idle)
             Choice(listOf(300, 600, 1200).map { it to "$it DPI" }, prefs.pngDpi, Modifier.weight(1f), "PNG resolution") { ed.updatePrefs(prefs.copy(pngDpi = it)) }
@@ -239,6 +292,7 @@ fun ColumnScope.PrintPane(ed: Editor) {
         Btn("Export SVG cut file", { ed.export(ExportKind.Svg) }, Modifier.fillMaxWidth(), enabled = idle)
         Check("Put the artwork in the SVG", prefs.svgArt) { ed.updatePrefs(prefs.copy(svgArt = it)) }
         Hint("Print the PDF at 100% / Actual size (not \"Fit to page\"). The 50 mm bar on the sheet must measure exactly 50 mm. Cutting machine? The PNG (artwork) and the SVG (cut lines) share the same canvas.")
+        Hint("Some printers shrink pages printed from a phone. Measure the bar on a fit test first, and use Printer correction if it's off.")
         Hint("Files are saved to Downloads › Shellcraft. Use Share on the message to send one to a printer app or your computer.")
     }
 }

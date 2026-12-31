@@ -1,9 +1,11 @@
 package com.shellcraft.studio
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
@@ -32,6 +34,7 @@ import org.junit.runners.model.Statement
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 /** The real screens, driven by touch. Pictures of them go to app/build/test-output. */
 @RunWith(RobolectricTestRunner::class)
@@ -60,6 +63,25 @@ class ScreenTest {
             rule.waitForIdle()
         } while (!done() && System.currentTimeMillis() < end)
         assertTrue("still waiting: $what", done())
+    }
+
+    /**
+     * Take a picture of a dialog with a text field, then close it. Under Robolectric such a dialog never counts as
+     * idle, so the clock is stopped meanwhile and the tests call what its button calls.
+     */
+    private fun shootDialog(name: String, d: Dialog) {
+        rule.mainClock.autoAdvance = false
+        fun frames(n: Int) = repeat(n) { Snapshot.sendApplyNotifications(); rule.mainClock.advanceTimeByFrame(); shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16)) }
+        rule.runOnUiThread { ed.dialog = d }
+        val end = System.currentTimeMillis() + 10_000
+        while (ShadowDialog.getLatestDialog()?.isShowing != true && System.currentTimeMillis() < end) { Thread.sleep(5); frames(1) }
+        frames(30)
+        val v = ShadowDialog.getLatestDialog().window!!.decorView
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        rule.runOnUiThread { v.draw(Canvas(b)); ed.dialog = null }
+        File(OUT, "dialog-$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        frames(30)
+        rule.mainClock.autoAdvance = true
     }
 
     private fun settle() = wait("${ed.busy}") { ed.busy == null }
@@ -185,6 +207,84 @@ class ScreenTest {
         assertEquals(doc, again.doc)
         assertTrue(again.dirty)
         assertEquals("screen-A.shellcraft", again.projectName)
+    }
+
+    @Test fun textLayers() {
+        settle()
+        shootDialog("text", Dialog.Text(edit = false))
+        rule.runOnUiThread { ed.putText(TextSpec("My iPod"), edit = false) }
+        settle()
+        val l = ed.now.layer!!
+        assertEquals("My iPod", l.text!!.text)
+        rule.runOnUiThread { ed.message = null }
+        shoot("text")
+        rule.onNodeWithText("Edit text").performScrollTo().assertIsDisplayed()
+        shootDialog("text-edit", Dialog.Text(edit = true))
+        rule.runOnUiThread { ed.putText(ed.now.layer!!.text!!.copy(text = "A longer title"), edit = true) }
+        settle()
+        val e = ed.now.layer!!
+        assertEquals("A longer title", e.name)
+        assertEquals(l.placement.cx, e.placement.cx, 0.0)
+        assertEquals("letters keep their size", l.placement.scale * l.text.px, e.placement.scale * e.text!!.px, 1e-9)
+        rule.onNodeWithText("Black and white").performScrollTo().performClick()
+        assertEquals(-100.0, ed.now.layer!!.adjust.saturation, 0.0)
+        shoot("adjust")
+        rule.runOnUiThread { ed.undo(); ed.undo() }
+        assertEquals(l, ed.now.layer)
+    }
+
+    @Test fun sharedFromOtherApps() {
+        settle()
+        val uri = Uri.parse("content://gallery/photo")
+        shadowOf(rule.activity.contentResolver).registerInputStreamSupplier(uri) { File(REF, "photo.jpg").inputStream() }
+        rule.runOnUiThread {
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+                .callActivityOnNewIntent(rule.activity, Intent(Intent.ACTION_SEND).setType("image/*").putExtra(Intent.EXTRA_STREAM, uri))
+        }
+        wait("the shared picture (${ed.message?.text})") { ed.doc.allLayers.size == 1 }
+        settle()
+        // This app's own files can't be named from outside.
+        rule.runOnUiThread { ed.receive(listOf(uriOf(File(REF, "photo.jpg"))), null) }
+        settle()
+        assertTrue(ed.message!!.error)
+        assertEquals(1, ed.doc.allLayers.size)
+    }
+
+    @Test fun blurryWarningThenPrinting() {
+        open("C")
+        rule.runOnUiThread { ed.change { d -> d.withLayers(Piece.Panel, d.layers(Piece.Panel).map { it.copy(placement = it.placement.copy(scale = 0.5)) }) } }
+        rule.runOnUiThread { ed.updatePrefs(ed.prefs.copy(tab = 2)); ed.message = null; ed.addToSheet(uriOf(File(OUT, "screen-C.shellcraft"))) }
+        settle()
+        assertEquals(1, ed.sheet.size)
+        shootDialog("bar", Dialog.Bar)
+        rule.runOnUiThread { ed.measuredBar(49.0) }
+        rule.onNodeWithText("Printer correction: 102.0%").performScrollTo().assertIsDisplayed()
+        assertEquals(49.0, ed.prefs.barMm, 1e-9)
+        rule.onNodeWithText("Add a project").performScrollTo()
+        shoot("sheet")
+        rule.onNodeWithText("Print from this phone").performScrollTo().performClick()
+        assertTrue(ed.dialog is Dialog.Blurry)
+        rule.onNodeWithText("Go back").performClick()
+        assertEquals(null, ed.toPrint)
+        rule.runOnUiThread { ed.message = null; ed.export(ExportKind.Print, evenBlurry = true) }
+        val dir = File(rule.activity.cacheDir, "out/printing")
+        wait("the print screen (${ed.message?.text})") { ed.busy == null && ed.toPrint == null && !dir.list().isNullOrEmpty() }
+        assertEquals("nothing went wrong", null, ed.message)
+        val sheet = dir.listFiles()!!.single()
+        sheet.copyTo(File(OUT, "printed.pdf"), overwrite = true)
+        assertEquals("%PDF", sheet.readText(Charsets.ISO_8859_1).take(4))
+    }
+
+    @Test fun savedFits() {
+        settle()
+        rule.runOnUiThread { ed.updatePrefs(ed.prefs.copy(tab = 1)); ed.change { it.copy(options = it.options.copy(outlineInset = 0.4)) } }
+        rule.runOnUiThread { ed.saveFit(" Clear shell ") }
+        assertEquals("Clear shell", ed.prefs.fits.single().name)
+        assertEquals("they last", ed.prefs.fits, Prefs.load(rule.activity).fits)
+        rule.runOnUiThread { ed.message = null; ed.change { it.copy(options = it.options.copy(outlineInset = 0.0)) } }
+        rule.onNodeWithText("Use").performScrollTo().performClick()
+        assertEquals(0.4, ed.doc.options.outlineInset, 0.0)
+        shoot("fits")
     }
 
     @Test fun pinching() {

@@ -81,6 +81,7 @@ object Icons {
     val print by icon("print", "M6 9V3h12v6", rect(3f, 9f, 18f, 8f, 2f), "M6 14h12v7H6z")
     val scissors by icon("scissors", circle(6f, 6f, 3f), circle(6f, 18f, 3f), "M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12")
     val sparkle by icon("sparkle", "M12 3v4M12 17v4M3 12h4M17 12h4M6.3 6.3l2.5 2.5M15.2 15.2l2.5 2.5M6.3 17.7l2.5-2.5M15.2 8.8l2.5-2.5")
+    val text by icon("text", "M5 7V4.5h14V7M12 4.5v15M9 19.5h6")
     val link by icon("link", "M10 14a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1.2 1.2", "M14 10a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1.2-1.2")
     val ipod by icon("ipod", rect(7f, 2f, 10f, 20f, 2.5f), rect(9f, 4.5f, 6f, 5f, .6f), circle(12f, 15.5f, 3f))
 }

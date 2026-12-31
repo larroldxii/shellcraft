@@ -3,12 +3,14 @@
 
 import {
   S, PIECE_KEYS, PIECE_NAMES, commit, currentIndex, currentLayer, docJson, hasContent, imagesInUse, invoke, isDirty,
-  layers, listen, loadImage, loadPrefs, pieceEnabled, redo, resetHistory, savePrefs, setOnChange, undo,
+  layers, listen, loadImage, loadPrefs, pieceEnabled, printOptions, redo, resetHistory, savePrefs, setOnChange, undo,
 } from './state.js';
 import { Preview, isTyping } from './preview.js';
 import { fitPlacement, layerMatrix, normalizeAngle, pieceArea, printDpi, stickerPlacement } from './geo.js';
 import { LOOKS } from './mock.js';
 import { openCutout } from './cutout.js';
+import { isAdjusted } from './adjust.js';
+import { askText, drawText, textName } from './text.js';
 
 const $ = (id) => document.getElementById(id);
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -22,9 +24,6 @@ let preview;
 
 async function boot() {
   S.meta = await invoke('init');
-  S.android = S.meta.platform === 'android';
-  document.body.classList.toggle('is-android', S.android);
-  if (S.android) setupAndroid();
   loadPrefs(S.meta.defaults.print);
   buildStaticControls();
   newDoc(S.prefs.preset);
@@ -35,13 +34,14 @@ async function boot() {
     commit: () => commit(),
     dropFiles: (files, key, at) => dropFiles(files, key, at),
     dropLink: (dt, key, at) => dropLink(dt, key, at),
-    fill: () => positionAction('cover'),
+    fill: () => (currentLayer()?.text ? editText() : positionAction('cover')),
     viewChanged: () => { $('zoomFit').textContent = `${Math.round(preview.zoom * 100)}%`; },
   });
   setOnChange(onHistoryChange);
   bindControls();
   await refreshLayout();
   syncAll();
+  syncRecent();
   selectTab(S.prefs.tab || 'design');
   listen('close-requested', onCloseRequested);
   const test = await invoke('self_test');
@@ -50,13 +50,14 @@ async function boot() {
     const api = {
       addLayer, addImagePath: (p) => invoke('add_image_path', { path: p }), doExport, saveProject, applyOpened, positionAction,
       doUndo, deleteLayer, duplicateLayer, moveLayer, refreshLayout, syncAll, setActivePiece, okToDiscard, isDirty, cutOut,
-      addLink, askLink,
+      addLink, askLink, addText, editText, addToSheet, autosave, blurry, recover, saveFit, askBar,
       get preview() { return preview; },
     };
     return (await import('./selftest.js')).run(test, api);
   }
+  const recovered = await recover();
   const start = await invoke('startup_file');
-  if (start) openPath(start);
+  if (start && (!recovered || await okToDiscard(`opening ${stem(start)}`))) openPath(start);
 }
 
 function presetByName(name) {
@@ -89,6 +90,12 @@ async function refreshLayout() {
   layoutApplied = seq;
   S.layout = L;
   preview?.request();
+  await refreshSheet();
+}
+
+/** How many copies of each design fit, when the sheet has more than one. */
+async function refreshSheet() {
+  S.fit = S.sheet.length ? await invoke('sheet_fit', { doc: S.doc, print: printOptions(), others: S.sheet }) : null;
 }
 
 /** Change the document: run `fn`, refresh shapes if needed, update the panels, record an undo step. */
@@ -111,6 +118,53 @@ function onHistoryChange() {
   $('docName').classList.toggle('dirty', dirty);
   document.title = `${dirty ? '• ' : ''}${name} - Shellcraft`;
   invoke('set_dirty', { dirty }).catch(() => {});
+  clearTimeout(onHistoryChange.t);
+  onHistoryChange.t = setTimeout(autosave, 800);
+}
+
+// ---------------------------------------------------------------- a copy of the unsaved design, in case of a crash
+
+let keeping = Promise.resolve(), keptDoc = '', keepFailed = false;
+function autosave() {
+  const now = isDirty() ? docJson() : '';
+  if (now === keptDoc) return keeping;
+  keptDoc = now;
+  const doc = now ? clone(S.doc) : null, ex = extras(), project = { ...S.project };
+  // One at a time, in order.
+  keeping = keeping.then(() => invoke('autosave', { doc, extras: ex, project })).then(() => { keepFailed = false; }, (e) => {
+    if (keptDoc !== now) return; // the design has moved on (its pictures may be gone too)
+    keptDoc = null;
+    if (!keepFailed) toast(`Couldn't keep a copy of the unsaved design: ${e}`, { error: true });
+    keepFailed = true; // say it once
+  });
+  return keeping;
+}
+
+/** Offer a design that an earlier run never got to save. Resolves true if one was brought back. */
+async function recover() {
+  while (await invoke('recovery_count')) {
+    let o;
+    try {
+      o = await invoke('recovery_open');
+    } catch (e) {
+      toast(`A design was left unsaved, but it can't be read: ${e}`, { error: true });
+      return false;
+    }
+    const a = await ask('Unsaved design found', `<p>Shellcraft closed before <b>${esc(o.name || 'an untitled design')}</b> was saved. Bring it back?</p>`,
+      [['cancel', 'Ask me later'], ['delete', 'Delete it'], ['restore', 'Bring it back', 'primary']]);
+    if (a === 'restore') {
+      await applyOpened(o);
+      S.saved = ''; // still unsaved
+      onHistoryChange();
+      await autosave(); // this run's own copy first, then the old one can go
+      if (!keepFailed) await invoke('recovery_done');
+      return true;
+    }
+    invoke('keep_images', { ids: imagesInUse() });
+    if (a !== 'delete') return false;
+    await invoke('recovery_done');
+  }
+  return false;
 }
 
 async function doUndo(redoIt = false) {
@@ -137,11 +191,6 @@ function buildStaticControls() {
     <div class="geo-sec"><div class="hint"><b>${esc(sec.title)}</b></div>
     ${sec.items.map((f) => `<label class="row" title="${esc(f.tip)}">${esc(f.label)} <span class="unit"><input type="number" step="0.1" data-geo="${f.name}"><i>mm</i></span></label>`).join('')}
     </div>`).join('');
-  $('emptySub').textContent = S.android ? 'Tap below to pick pictures' : 'Drop pictures or web links here, paste one with Ctrl+V, or';
-  $('posHint').textContent = S.android
-    ? 'Tap a picture to select it. Drag to move it; use two fingers to zoom and rotate it.'
-    : 'Click a picture to select it · drag to move · scroll to zoom (Shift = fine) · Ctrl+scroll to rotate · arrow keys nudge · double-click to fill';
-  if (S.android) $('fileProject').accept = '*/*';
 }
 
 // ================================================================ syncing the panels
@@ -181,6 +230,12 @@ function syncAll() {
   $('problems').textContent = probs.join('\n');
   $('problems').classList.toggle('hidden', !probs.length);
 
+  // saved fits
+  const fits = S.prefs.fits, was = $('fitProfile').value;
+  opt($('fitProfile'), fits.length ? fits.map((x) => [x.name, x.name]) : [['', 'None saved yet']]);
+  if (fits.some((x) => x.name === was)) $('fitProfile').value = was;
+  $('fitProfile').disabled = $('fitApply').disabled = $('fitDelete').disabled = !fits.length;
+
   // background
   $('bgMode').value = d.fill_background ? '1' : '0';
   $('bgColor').value = d.background;
@@ -197,6 +252,9 @@ function syncAll() {
   $('cropMarks').checked = P.crop_marks;
   $('ruler').checked = P.ruler;
   $('mirror').checked = P.mirror;
+  const corr = 50 / S.prefs.bar_mm;
+  $('barInfo').textContent = Math.abs(corr - 1) < 1e-9 ? 'none' : `${(corr * 100).toFixed(1)}%`;
+  syncSheet();
   $('pngDpi').value = String(S.prefs.png_dpi);
   $('svgArt').checked = S.prefs.svg_art;
 
@@ -207,9 +265,39 @@ function syncAll() {
   $('showBleed').checked = S.prefs.show_bleed;
   $('showGuides').checked = S.prefs.show_guides;
   $('showFace').checked = S.prefs.show_face;
+  $('snap').checked = S.prefs.snap;
 
   syncLayers();
   onHistoryChange();
+}
+
+/** The other projects printed on this sheet. */
+function syncSheet() {
+  const list = $('sheetList');
+  list.innerHTML = '';
+  S.sheet.forEach((o, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="ly-name">${esc(o.name)}</span><input type="number" class="short" min="1" max="12" step="1" value="${o.copies}" title="Copies">
+      <button class="ly-eye" title="Take it off the sheet"><svg class="i"><use href="#i-trash"/></svg></button>`;
+    li.querySelector('input').addEventListener('change', async (e) => {
+      o.copies = Math.max(1, Math.min(12, Math.round(+e.target.value) || 1));
+      await refreshSheet();
+      syncSheet();
+    });
+    li.querySelector('button').onclick = async () => {
+      S.sheet.splice(i, 1);
+      invoke('keep_images', { ids: imagesInUse() });
+      await refreshSheet();
+      syncAll();
+    };
+    list.appendChild(li);
+  });
+  const n = (S.fit || []).reduce((a, b) => a + b, 0), want = S.sheet.reduce((a, o) => a + o.copies, S.prefs.print.copies);
+  const info = $('sheetInfo');
+  info.classList.toggle('hidden', !S.fit);
+  info.classList.toggle('warn', n < want);
+  info.textContent = n < want ? `Only ${n} of ${want} copies fit on ${S.prefs.print.paper}.` : `All ${want} copies fit on ${S.prefs.print.paper}.`;
+  if (S.fit) $('capacity').textContent = '';
 }
 
 function syncLayers() {
@@ -240,8 +328,9 @@ function syncLayers() {
     list.appendChild(li);
   }
   const has = !!currentLayer();
-  for (const id of ['lyUp', 'lyDown', 'lyDup', 'lyDel', 'lyOpacity', 'posW', 'posR', 'posX', 'posY', 'btnCutout']) $(id).disabled = !has;
+  for (const id of ['lyUp', 'lyDown', 'lyDup', 'lyDel', 'lyOpacity', 'posW', 'posR', 'posX', 'posY', 'btnCutout', ...ADJUST.map(([id]) => id)]) $(id).disabled = !has;
   for (const b of document.querySelectorAll('[data-pos]')) b.disabled = !has;
+  $('btnEditText').classList.toggle('hidden', !currentLayer()?.text);
   $('lyUp').disabled = !has || currentIndex() >= stack.length - 1;
   $('lyDown').disabled = !has || currentIndex() <= 0;
   const empty = !PIECE_KEYS.some((k) => d.stacks[k].length);
@@ -249,8 +338,26 @@ function syncLayers() {
   syncPosition();
 }
 
+const ADJUST = [['adBright', 'brightness'], ['adContrast', 'contrast'], ['adSat', 'saturation']];
+
+function syncAdjust() {
+  const a = currentLayer()?.adjust;
+  for (const [id, k] of ADJUST) {
+    $(id).value = a?.[k] || 0;
+    $(`${id}Val`).textContent = Math.round(a?.[k] || 0);
+  }
+  $('adGrey').disabled = !currentLayer();
+  $('adReset').disabled = !isAdjusted(a);
+}
+
+function setAdjust(l, values) {
+  const a = { brightness: 0, contrast: 0, saturation: 0, ...l.adjust, ...values };
+  if (isAdjusted(a)) l.adjust = a; else delete l.adjust;
+}
+
 function syncPosition() {
   const l = currentLayer();
+  syncAdjust();
   const info = $('layerInfo');
   if (!l) {
     for (const id of ['posW', 'posR', 'posX', 'posY']) $(id).value = '';
@@ -271,9 +378,18 @@ function syncPosition() {
   $('lyOpacityVal').textContent = `${Math.round(l.opacity * 100)}%`;
   const dpi = printDpi(pl.scale);
   const [verdict, color] = dpi >= 300 ? ['sharp', 'var(--green)'] : dpi >= 200 ? ['good', 'var(--green)']
-    : dpi >= 150 ? ['OK, slightly soft', 'var(--amber)'] : ['low, will print blurry', 'var(--red)'];
+    : dpi >= BLURRY_DPI ? ['OK, slightly soft', 'var(--amber)'] : ['low, will print blurry', 'var(--red)'];
   info.innerHTML = `${img.width} × ${img.height} px · prints at <b>${Math.round(dpi)} DPI</b> (${verdict})`;
   info.style.color = color;
+}
+
+const BLURRY_DPI = 150;
+
+/** The printed pictures of `doc` that will look blurry: [name, dpi], worst first. */
+function blurry(doc) {
+  const on = { panel: true, wheel: doc.options.wheel_piece, button: doc.options.button_piece };
+  return PIECE_KEYS.filter((k) => on[k]).flatMap((k) => doc.stacks[k]).filter((l) => l.visible && l.opacity > 0)
+    .map((l) => [l.name, printDpi(l.placement.scale)]).filter(([, dpi]) => dpi < BLURRY_DPI).sort((a, b) => a[1] - b[1]);
 }
 
 function setActivePiece(key) {
@@ -343,11 +459,11 @@ function dropFiles(files, key, at) {
   addImageFiles(files, key, at);
 }
 
-/** Text that is (probably) a picture link: a web address, a data: picture, or (Windows) a file path. */
+/** Text that is (probably) a picture link: a web address, a data: picture, or a file path. */
 function looksLikeLink(text) {
   const t = text.trim().replace(/^["'<]+|[">']+$/g, '');
   if (!t || t.length > 20_000_000 || /\s/.test(t.split(/\r?\n/)[0].trim())) return false;
-  return /^(https?:\/\/|data:image\/|www\.)/i.test(t) || (!S.android && /^([a-z]:\\|\\\\|file:)/i.test(t));
+  return /^(https?:\/\/|data:image\/|www\.)/i.test(t) || /^([a-z]:\\|\\\\|file:)/i.test(t);
 }
 
 /** Download the picture a link points to and add it as a new layer of piece `key`. */
@@ -372,9 +488,7 @@ async function addLink(link, key = S.active, at = null) {
 
 /** Ask for a link, then add its picture. */
 async function askLink() {
-  const tip = S.android
-    ? 'In your browser, long-press a picture and copy its link, or copy the address of the page it\'s on.'
-    : 'In your browser, right-click a picture › <b>Copy image address</b>, or copy the address of the page it\'s on. You can also paste a link or a copied picture anywhere with <kbd>Ctrl+V</kbd>, or drag a picture from a web page onto the preview.';
+  const tip = 'In your browser, right-click a picture › <b>Copy image address</b>, or copy the address of the page it\'s on. You can also paste a link or a copied picture anywhere with <kbd>Ctrl+V</kbd>, or drag a picture from a web page onto the preview.';
   const answer = ask('Add a picture from a link',
     `<input class="link-field" id="linkField" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://…">
     <p class="hint">${tip} The picture is downloaded once and kept in the project.</p>`,
@@ -387,6 +501,59 @@ async function askLink() {
   const link = (await answer) === 'add' ? field.value.trim() : '';
   if (link) return addLink(link);
   return null;
+}
+
+/** Draw text and store it as a picture. */
+async function storeText(spec) {
+  const made = drawText(spec);
+  if (!made) return null;
+  const blob = await new Promise((r) => made.canvas.toBlob(r, 'image/png'));
+  const info = await invoke('add_image', new Uint8Array(await blob.arrayBuffer()), { headers: { 'x-name': encodeURIComponent(textName(spec)), 'x-path': '' } });
+  return { info, px: made.px };
+}
+
+/** Add a text layer to the active piece; asks for the wording unless `spec` is given. */
+async function addText(spec = null) {
+  spec ||= await askText(ask, null);
+  if (!spec) return null;
+  const key = S.active;
+  try {
+    const { info, px } = await storeText(spec);
+    await addLayer(info, key);
+    const l = currentLayer(), box = pieceArea(S.doc, S.layout.shapes, key);
+    l.placement = stickerPlacement(info, box, null, key === 'panel' ? 0.7 : 0.5); // never fills its piece
+    l.text = { ...spec, px };
+    await refreshLayout();
+    syncAll();
+    preview.request();
+    commit();
+    return l;
+  } catch (e) {
+    toast(`Couldn't add the text: ${e}`, { error: true });
+    return null;
+  }
+}
+
+/** Change the selected text layer. Its middle stays put and its letters keep their size. */
+async function editText(spec = null) {
+  const l = currentLayer();
+  if (!l?.text) return;
+  const { px: was, ...old } = l.text;
+  spec ||= await askText(ask, old);
+  if (!spec) return;
+  try {
+    const { info, px } = await storeText(spec);
+    await loadImage(info);
+    if (l.name === textName(old)) l.name = textName(spec);
+    l.image = info.id;
+    l.placement.scale *= (was || px) / px;
+    l.text = { ...spec, px };
+    syncAll();
+    preview.request();
+    commit();
+  } catch (e) {
+    toast(`Couldn't change the text: ${e}`, { error: true });
+  }
 }
 
 /** Ctrl+V: a copied picture, or a link to one. */
@@ -480,6 +647,7 @@ async function cutOut() {
     name: done.image.name, image: done.image.id, opacity: 1, visible: true,
     placement: { cx: c.x, cy: c.y, scale: pl.scale / k, rotation: pl.rotation, flip_h: pl.flip_h, flip_v: pl.flip_v },
   };
+  if (l.adjust) layer.adjust = clone(l.adjust);
   if (done.hideOriginal) l.visible = false;
   S.doc.stacks[key].splice(idx + 1, 0, layer);
   S.active = key;
@@ -565,7 +733,8 @@ function bindControls() {
   $('btnPdf').onclick = () => doExport('pdf');
   menu($('btnMore'), $('moreMenu'));
   $('moreMenu').addEventListener('click', (e) => {
-    const act = e.target.closest('button')?.dataset.act;
+    const b = e.target.closest('button'), act = b?.dataset.act;
+    if (b?.dataset.recent) { closeMenus(); return openRecent(b.dataset.recent); }
     if (!act) return;
     closeMenus();
     ({
@@ -591,6 +760,8 @@ function bindControls() {
   viewPref('showBleed', 'show_bleed');
   viewPref('showGuides', 'show_guides');
   viewPref('showFace', 'show_face');
+  viewPref('snap', 'snap');
+  $('recentStart').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) openRecent(b.dataset.recent); });
 
   // tabs
   $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) selectTab(b.dataset.tab); });
@@ -612,17 +783,14 @@ function bindControls() {
   $('btnAdd').onclick = pick;
   $('btnCutout').onclick = () => cutOut();
   $('emptyAdd').onclick = pick;
+  $('btnText').onclick = () => addText();
+  $('btnEditText').onclick = () => editText();
   $('btnLink').onclick = () => askLink();
   $('emptyLink').onclick = () => askLink();
   $('fileImages').addEventListener('change', (e) => {
     const files = [...e.target.files];
     e.target.value = '';
     if (files.length) addImageFiles(files);
-  });
-  $('fileProject').addEventListener('change', (e) => {
-    const f = e.target.files[0];
-    e.target.value = '';
-    if (f) openProjectFile(f);
   });
   const list = $('layerList');
   list.addEventListener('click', (e) => {
@@ -655,6 +823,23 @@ function bindControls() {
     preview.request();
   });
   $('lyOpacity').addEventListener('change', () => commit());
+
+  // design: picture adjustments
+  for (const [id, k] of ADJUST) {
+    $(id).addEventListener('input', (e) => {
+      const l = currentLayer();
+      if (!l) return;
+      S.sliding = true;
+      setAdjust(l, { [k]: +e.target.value });
+      syncAdjust();
+      preview.request();
+    });
+    $(id).addEventListener('change', () => { S.sliding = false; preview.request(); commit(); });
+    $(id).addEventListener('dblclick', () => { const l = currentLayer(); if (l) { setAdjust(l, { [k]: 0 }); syncAdjust(); preview.request(); commit(); } });
+  }
+  const adjustTo = (values) => layerOp((l) => setAdjust(l, values));
+  $('adGrey').onclick = () => adjustTo({ saturation: -100 });
+  $('adReset').onclick = () => adjustTo({ brightness: 0, contrast: 0, saturation: 0 });
 
   // design: position
   const posInput = (id, apply) => $(id).addEventListener('change', (e) => {
@@ -705,11 +890,15 @@ function bindControls() {
   });
   $('geoReset').onclick = () => changeShape(() => { S.doc.geometry = clone(presetByName(S.preset)); });
 
+  $('fitSave').onclick = saveFit;
+  $('fitApply').onclick = applyFit;
+  $('fitDelete').onclick = deleteFit;
+
   // print
   const printPref = (id, key, read, layout = false) => $(id).addEventListener('change', async (e) => {
     S.prefs.print[key] = read(e.target);
     savePrefs();
-    if (layout) await refreshLayout();
+    await (layout ? refreshLayout() : refreshSheet());
     syncAll();
     preview.request();
   });
@@ -720,6 +909,8 @@ function bindControls() {
   printPref('cropMarks', 'crop_marks', (t) => t.checked, true);
   printPref('ruler', 'ruler', (t) => t.checked);
   printPref('mirror', 'mirror', (t) => t.checked);
+  $('barSet').onclick = askBar;
+  $('sheetAdd').onclick = () => addToSheet();
   $('pngDpi').addEventListener('change', (e) => { S.prefs.png_dpi = +e.target.value; savePrefs(); });
   $('svgArt').addEventListener('change', (e) => { S.prefs.svg_art = e.target.checked; savePrefs(); });
   $('exFit').onclick = () => doExport('fit');
@@ -730,6 +921,88 @@ function bindControls() {
   document.addEventListener('keydown', onKey);
   document.addEventListener('paste', onPaste);
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu-wrap')) closeMenus(); });
+}
+
+// ================================================================ saved fits
+
+// What makes an insert fit one particular shell and printer, whatever the design's shape.
+const FIT_OPTIONS = ['bleed', 'outline_inset', 'screen_grow', 'wheel_grow'];
+const FIT_GEOMETRY = ['lower_top', 'lower_top_shell', 'lower_side', 'lower_bottom', 'wheel_piece_d', 'wheel_piece_hole_d', 'button_piece_d'];
+const picked = (from, keys) => Object.fromEntries(keys.map((k) => [k, from[k]]));
+
+async function saveFit() {
+  const answer = ask('Save this fit', `<p>Keeps the fit adjustments, the panel's edges and the piece sizes, to use in other designs.</p>
+    <input class="link-field" id="fitName" maxlength="60" placeholder="My clear 7th gen">`, [['cancel', 'Cancel'], ['save', 'Save', 'primary']]);
+  const field = $('fitName');
+  field.value = $('fitProfile').value;
+  field.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); document.querySelector('#modalButtons .primary')?.click(); } });
+  field.focus();
+  field.select();
+  const name = (await answer) === 'save' ? field.value.trim() : '';
+  if (!name) return;
+  const fit = { name, options: picked(S.doc.options, FIT_OPTIONS), geometry: picked(S.doc.geometry, FIT_GEOMETRY) };
+  S.prefs.fits = [...S.prefs.fits.filter((x) => x.name !== name), fit].sort((a, b) => a.name.localeCompare(b.name));
+  savePrefs();
+  syncAll();
+  $('fitProfile').value = name;
+  toast(`Saved the fit “${name}”.`);
+}
+
+async function applyFit() {
+  const fit = S.prefs.fits.find((x) => x.name === $('fitProfile').value);
+  if (!fit) return;
+  await changeShape(() => {
+    Object.assign(S.doc.options, fit.options);
+    Object.assign(S.doc.geometry, fit.geometry);
+  });
+  toast(`Using the fit “${fit.name}”.`, { action: ['Undo', () => doUndo()] });
+}
+
+function deleteFit() {
+  const name = $('fitProfile').value, before = S.prefs.fits;
+  const put = (fits) => { S.prefs.fits = fits; savePrefs(); syncAll(); };
+  put(before.filter((x) => x.name !== name));
+  toast(`Deleted the fit “${name}”.`, { action: ['Undo', () => put(before)] });
+}
+
+// ================================================================ the printer's scale
+
+/** Ask what the 50 mm bar measured, and make up for it on later sheets. */
+async function askBar() {
+  const now = S.prefs.bar_mm;
+  const answer = ask('Correct the print size', `<p>Measure the 50 mm bar on a sheet you printed at <b>100% / Actual size</b>${now === 50 ? '' : ', with the correction as it is now'}.
+    If it isn't exactly 50 mm, type what it measures and later sheets are scaled to make up for it.</p>
+    <label class="row">The bar measures <span class="unit"><input type="number" id="barMm" min="45" max="55" step="0.1" value="50"><i>mm</i></span></label>`,
+  [['cancel', 'Cancel'], ...(now === 50 ? [] : [['none', 'Remove the correction']]), ['ok', 'Apply', 'primary']]);
+  const field = $('barMm');
+  field.focus();
+  field.select();
+  const a = await answer;
+  if (a === 'cancel') return;
+  // The sheet measured already had the present correction in it.
+  const bar = a === 'none' ? 50 : round((now * parseFloat(field.value)) / 50, 3);
+  if (!(bar >= 45 && bar <= 55)) {
+    return toast('That\'s too far from 50 mm to be the printer. Check that "Fit to page" is off and print the sheet again.', { error: true });
+  }
+  S.prefs.bar_mm = bar;
+  savePrefs();
+  syncAll();
+}
+
+// ================================================================ other designs on the sheet
+
+/** Put another project on the same sheet: `path`, or the one the user picks. */
+async function addToSheet(path = null) {
+  try {
+    const o = await invoke('open_project', { path, dir: S.prefs.dir || null });
+    if (!o) return;
+    S.sheet.push({ name: stem(o.name), doc: o.doc, copies: 1 });
+    await refreshSheet();
+    syncAll();
+    if (o.missing.length) toast(`${o.name} has pictures that can't be found: they won't be printed.`, { error: true });
+  } catch (e) {
+    toast(`Couldn't add that project: ${e}`, { error: true });
+  }
 }
 
 function menu(btn, m) {
@@ -751,6 +1024,7 @@ function onKey(e) {
   }
   if (!$('cutout').classList.contains('hidden')) return; // the cut-out window handles its own keys
   if (ctrl && k === 'k') { e.preventDefault(); return cutOut(); }
+  if (ctrl && k === 't') { e.preventDefault(); return addText(); }
   if (ctrl && k === 'l') { e.preventDefault(); return askLink(); }
   if (ctrl && k === 's') { e.preventDefault(); return saveProject(e.shiftKey); }
   if (ctrl && k === 'o') { e.preventDefault(); return e.shiftKey ? cmdOpen() : $('fileImages').click(); }
@@ -796,14 +1070,27 @@ function extras() {
   };
 }
 
+/** Say so before ink is spent on pictures that will print blurry. Resolves true to go ahead. */
+async function okToPrintBlurry(wholeSheet) {
+  const found = [...blurry(S.doc), ...(wholeSheet ? S.sheet.flatMap((o) => blurry(o.doc).map(([n, d]) => [`${n} (${o.name})`, d])) : [])];
+  if (!found.length) return true;
+  const items = found.slice(0, 6).map(([n, d]) => `<li><b>${esc(n)}</b>: ${Math.round(d)} DPI</li>`).join('');
+  const more = found.length > 6 ? `<li>and ${found.length - 6} more</li>` : '';
+  return (await ask(found.length === 1 ? 'This picture will print blurry' : 'These pictures will print blurry',
+    `<ul>${items}${more}</ul><p>Aim for 300 DPI. Make the picture smaller on the insert, or use a larger version of it.</p>`,
+    [['cancel', 'Go back'], ['go', 'Export anyway', 'primary']])) === 'go';
+}
+
 async function doExport(kind) {
   if (kind !== 'fit' && kind !== 'svg' && !hasContent()) {
     return toast('Nothing to print yet: add a picture or choose a solid background first.', { error: true });
   }
+  const art = kind === 'pdf' || kind === 'png' || (kind === 'svg' && S.prefs.svg_art);
+  if (art && !(await okToPrintBlurry(kind === 'pdf'))) return;
   busy(true, kind === 'fit' ? 'Making the fit test…' : 'Exporting…');
   try {
     const r = await invoke('export', {
-      kind, doc: S.doc, print: S.prefs.print, pngDpi: S.prefs.png_dpi, svgArt: S.prefs.svg_art, base: baseName(), dir: S.prefs.dir || null,
+      kind, doc: S.doc, print: printOptions(), others: S.sheet, pngDpi: S.prefs.png_dpi, svgArt: S.prefs.svg_art, base: baseName(), dir: S.prefs.dir || null,
       to: S.testOut || null,
     });
     if (r) delivered(r);
@@ -814,25 +1101,8 @@ async function doExport(kind) {
   }
 }
 
-/**
- * A file was written: say so, and on Android put it in Downloads. Exports replace their earlier copy
- * there; a project only when `replace` (the same project saved again).
- */
-function delivered(r, isProject = false, replace = !isProject) {
-  if (S.android) {
-    const B = window.ShellcraftBridge;
-    let where = '';
-    try { where = B ? B.publish(r.path, r.name, isProject ? 'application/octet-stream' : r.mime, replace) : ''; } catch (e) { where = ''; }
-    if (!where) return toast(`Couldn't save ${r.name} to Downloads.`, { error: true });
-    // `where` is "Downloads › Shellcraft › name" (or a full path on Android 8-9).
-    const parts = where.split(' › ');
-    const shown = parts.length > 1 ? `${parts.pop()} in ${parts.join(' › ')}` : where;
-    // What the message adds after "Saved <name>": "with 2 copies", "(1483 x 2492 px at 600 DPI)".
-    const extra = isProject ? '' : r.message.slice(`Saved ${r.name}`.length).trim()
-      .replace(/\.$/, '').replace(/^\((.*)\)$/, '$1').replace(/^with /, '');
-    toast(`Saved ${shown}${extra ? ` (${extra})` : ''}.`, { action: ['Share', () => B.share(r.path, r.mime, r.name)], timeout: 9000 });
-    return;
-  }
+/** A file was written: say so, and offer to open it. */
+function delivered(r, isProject = false) {
   S.prefs.dir = dirOf(r.path);
   savePrefs();
   toast(r.message, isProject ? {} : {
@@ -842,18 +1112,18 @@ function delivered(r, isProject = false, replace = !isProject) {
   });
 }
 
-async function saveProject(ask) {
+async function saveProject(pickFile) {
   try {
     const r = await invoke('save_project', {
-      doc: S.doc, extras: extras(), path: ask ? null : S.project.path || null, base: baseName(), dir: S.prefs.dir || null,
+      doc: S.doc, extras: extras(), path: pickFile ? null : S.project.path || null, base: baseName(), dir: S.prefs.dir || null,
       to: S.testOut || null,
     });
     if (!r) return false;
-    const again = !ask && S.project.name === r.name; // Save (not Save as) of the project saved before
-    S.project = { path: S.android ? '' : r.path, name: r.name };
+    S.project = { path: r.path, name: r.name };
+    addRecent(r.path, r.name);
     S.saved = docJson();
     onHistoryChange();
-    delivered(r, true, again);
+    delivered(r, true);
     return r;
   } catch (e) {
     toast(`Save failed: ${e}`, { error: true });
@@ -873,7 +1143,7 @@ async function okToDiscard(what) {
 async function cmdNew() {
   if (!(await okToDiscard('starting a new one'))) return;
   newDoc(S.preset);
-  await invoke('keep_images', { ids: [] });
+  await invoke('keep_images', { ids: imagesInUse() });
   S.images.clear();
   preview.fitView();
   await refreshLayout();
@@ -882,7 +1152,6 @@ async function cmdNew() {
 
 async function cmdOpen() {
   if (!(await okToDiscard('opening another project'))) return;
-  if (S.android) return $('fileProject').click();
   try {
     const o = await invoke('open_project', { path: null, dir: S.prefs.dir || null });
     if (o) await applyOpened(o);
@@ -902,6 +1171,34 @@ async function openProjectFile(file) {
     toast(`Couldn't open ${file.name}: ${e}`, { error: true });
   } finally {
     busy(false);
+  }
+}
+
+// ---------------------------------------------------------------- recent projects
+
+function addRecent(path, name) {
+  if (S.testOut || !path) return;
+  S.prefs.recent = [{ path, name }, ...S.prefs.recent.filter((r) => r.path.toLowerCase() !== path.toLowerCase())].slice(0, 8);
+  savePrefs();
+  syncRecent();
+}
+
+function syncRecent() {
+  const item = (r) => `<button data-recent="${esc(r.path)}" title="${esc(r.path)}">${esc(stem(r.name))}</button>`;
+  const list = S.prefs.recent;
+  $('recentMenu').innerHTML = list.length ? `<div class="menu-title">Recent projects</div>${list.map(item).join('')}<hr>` : '';
+  $('recentStart').innerHTML = list.length ? `<div class="menu-title">Recent projects</div>${list.slice(0, 4).map(item).join('')}` : '';
+}
+
+async function openRecent(path) {
+  if (!(await okToDiscard('opening another project'))) return;
+  try {
+    await applyOpened(await invoke('open_project', { path, dir: null }));
+  } catch (e) {
+    S.prefs.recent = S.prefs.recent.filter((r) => r.path !== path);
+    savePrefs();
+    syncRecent();
+    toast(`Couldn't open ${path}: ${e}. It's off the recent list now.`, { error: true });
   }
 }
 
@@ -940,13 +1237,14 @@ async function applyOpened(o) {
     S.selected[k] = Math.min(Number(want), n - 1);
   }
   if (ex.print) S.prefs.print = { ...S.prefs.print, ...ex.print };
+  delete S.prefs.print.bar_mm;
   if (ex.png_dpi) S.prefs.png_dpi = ex.png_dpi;
   if (typeof ex.svg_art === 'boolean') S.prefs.svg_art = ex.svg_art;
   if (ex.preview?.look in LOOKS) S.prefs.look = ex.preview.look;
   if (ex.preview?.wheel_color === 'white' || ex.preview?.wheel_color === 'black') S.prefs.wheel_color = ex.preview.wheel_color;
   savePrefs();
   S.project = { path: o.path, name: o.name };
-  if (o.path) { S.prefs.dir = dirOf(o.path); savePrefs(); }
+  if (o.path) { S.prefs.dir = dirOf(o.path); savePrefs(); addRecent(o.path, o.name); }
   S.saved = docJson();
   resetHistory();
   invoke('keep_images', { ids: imagesInUse() });
@@ -956,8 +1254,7 @@ async function applyOpened(o) {
   syncAll();
   if (o.missing.length) {
     const items = o.missing.map((m) => `<li title="${esc(m)}">${esc(m.replace(/^.*[\\/]/, ''))}</li>`).join('');
-    const where = S.android ? ' This project stored them as paths on a computer; add them again from the phone.' : '';
-    ask('Pictures not found', `These pictures are missing and were skipped.${where}<ul>${items}</ul>`, [['ok', 'OK', 'primary']]);
+    ask('Pictures not found', `These pictures are missing and were skipped.<ul>${items}</ul>`, [['ok', 'OK', 'primary']]);
   }
 }
 
@@ -1014,15 +1311,14 @@ function ask(title, html, buttons) {
 }
 
 function showHelp() {
-  const tap = S.android ? 'Tap' : 'Click';
   ask('How to make an insert', `<ol>
     <li><b>Pick your model</b> (iPod classic or iPod Video 5G) and the insert <b>Shape</b> under Fit.</li>
-    <li><b>Add pictures</b>${S.android ? ' with Add image, or from a web link with Link' : ' with Add image or by dropping them on the preview. From the web: press Link and paste the picture’s address (or a page’s), paste with Ctrl+V, or drag a picture from your browser onto the preview'}. Every picture is a layer: reorder, hide, fade or delete it in Layers. ${tap} a picture in the preview to select it. The insert, the click wheel and the centre button each have their <b>own layers</b>.</li>
-    <li><b>Position the selected layer</b>: ${S.android ? 'drag to move it, two fingers to zoom and rotate it' : 'drag to move, scroll to zoom (Shift = fine), Ctrl+scroll to rotate, arrow keys to nudge, double-click to fill'}. The dark band is bleed: it gets printed, then cut away.</li>
-    <li><b>AI Cut-Out</b>: select a photo layer and press AI Cut-Out. Tap the object you want (${S.android ? 'switch to Remove and tap' : 'right-click'} to leave parts out) or let the AI find the subject. It's added as a sticker layer, with an optional outline. The AI runs on this ${S.android ? 'phone' : 'computer'}; nothing is uploaded.</li>
+    <li><b>Add pictures</b> with Add image or by dropping them on the preview. From the web: press Link and paste the picture’s address (or a page’s), paste with Ctrl+V, or drag a picture from your browser onto the preview. Add words with Text. Every picture is a layer: reorder, hide, fade or delete it in Layers. Click a picture in the preview to select it. The insert, the click wheel and the centre button each have their <b>own layers</b>.</li>
+    <li><b>Position the selected layer</b>: drag to move, scroll to zoom (Shift = fine), Ctrl+scroll to rotate, arrow keys to nudge, double-click to fill. It snaps to the edges and the middle; hold Alt to stop that. The dark band is bleed: it gets printed, then cut away.</li>
+    <li><b>AI Cut-Out</b>: select a photo layer and press AI Cut-Out. Click the object you want (right-click to leave parts out) or let the AI find the subject. It's added as a sticker layer, with an optional outline. The AI runs on this computer; nothing is uploaded.</li>
     <li><b>Wheel and button pieces</b>: turn on the click-wheel ring and/or centre-button circle to print them too, then give them pictures on their own tabs.</li>
     <li><b>Print a fit test first</b> (Fit-test PDF) on plain paper and check it in the shell.</li>
-    <li><b>Export the print PDF</b> and print at <b>100% / Actual size</b>. Check that the 50 mm bar measures 50 mm, then cut on the coloured lines.</li>
+    <li><b>Export the print PDF</b> and print at <b>100% / Actual size</b>. Check that the 50 mm bar measures 50 mm (if not, use Printer correction under Print), then cut on the coloured lines.</li>
   </ol>
   <p><b>Cutting machine?</b> Export the PNG (artwork) and the SVG (cut lines); they share the same canvas.<br>
   <b>Printing on transparency film?</b> Turn on Mirror and put the printed side toward the logic board.</p>
@@ -1032,9 +1328,9 @@ function showHelp() {
 
 function showKeys() {
   const rows = [
-    ['Select a picture', 'Click it'], ['Move', 'Drag, or arrow keys (Shift = 1 mm)'], ['Zoom the picture', 'Scroll (Shift = fine)'],
-    ['Rotate', 'Ctrl+scroll'], ['Fill its piece', 'Double-click'], ['Zoom the view', 'Alt+scroll, + / −, 0 to fit'],
-    ['Pan the view', 'Middle-drag, or Space+drag'], ['Undo / redo', 'Ctrl+Z / Ctrl+Y'], ['Add image', 'Ctrl+O'], ['Add from a web link', 'Ctrl+L, or paste one with Ctrl+V'],
+    ['Select a picture', 'Click it'], ['Move', 'Drag (Alt = no snapping), or arrow keys (Shift = 1 mm)'], ['Zoom the picture', 'Scroll (Shift = fine)'],
+    ['Rotate', 'Ctrl+scroll'], ['Fill its piece, or edit text', 'Double-click'], ['Zoom the view', 'Alt+scroll, + / −, 0 to fit'],
+    ['Pan the view', 'Middle-drag, or Space+drag'], ['Undo / redo', 'Ctrl+Z / Ctrl+Y'], ['Add image', 'Ctrl+O'], ['Add text', 'Ctrl+T'], ['Add from a web link', 'Ctrl+L, or paste one with Ctrl+V'],
     ['Open project', 'Ctrl+Shift+O'], ['Save / Save as', 'Ctrl+S / Ctrl+Shift+S'], ['Print PDF / PNG', 'Ctrl+P / Ctrl+E'],
     ['Duplicate / delete layer', 'Ctrl+J / Del'], ['AI Cut-Out', 'Ctrl+K'], ['Move layer up / down', 'Ctrl+] / Ctrl+['],
   ];
@@ -1046,19 +1342,6 @@ function showAbout() {
   <p class="hint">Screen and wheel positions come from Apple's dimensional drawings. The insert outline is a community size: print a fit test first.</p>
   <p class="hint">Free and open source under the MIT License: github.com/larroldxii/shellcraft</p>`,
   [['ok', 'Close', 'primary']]);
-}
-
-// ================================================================ Android
-
-function setupAndroid() {
-  const B = window.ShellcraftBridge;
-  const apply = (ins) => {
-    for (const [v, side] of [['--sat', 'top'], ['--sab', 'bottom'], ['--sal', 'left'], ['--sar', 'right']]) {
-      document.documentElement.style.setProperty(v, `${ins[side] || 0}px`);
-    }
-  };
-  window.shellcraftInsets = apply;
-  try { if (B) apply(JSON.parse(B.insets())); } catch { /* no bridge */ }
 }
 
 window.addEventListener('error', (e) => invoke('log', { msg: `error: ${e.message} at ${e.filename}:${e.lineno}` }).catch(() => {}));

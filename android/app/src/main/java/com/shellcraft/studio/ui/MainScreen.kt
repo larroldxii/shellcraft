@@ -2,6 +2,7 @@ package com.shellcraft.studio.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +33,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -48,16 +51,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shellcraft.studio.Dialog
 import com.shellcraft.studio.Editor
 import com.shellcraft.studio.ExportKind
+import com.shellcraft.studio.core.*
+import com.shellcraft.studio.startPrinting
 import kotlin.math.roundToInt
 
 private val TABS = listOf("Design" to Icons.layers, "Fit" to Icons.scissors, "Print" to Icons.print)
@@ -68,6 +78,13 @@ fun MainScreen(ed: Editor) {
     val images = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { ed.addPictures(it) }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(ed::openProject) }
     val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> uri?.let { ed.save(it) } }
+    val addProject = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(ed::addToSheet) }
+    val context = LocalContext.current
+    LaunchedEffect(ed.toPrint) {
+        val job = ed.toPrint ?: return@LaunchedEffect
+        ed.toPrint = null
+        try { startPrinting(context, job) } catch (e: Exception) { ed.say("Couldn't open the print screen: ${e.message}", error = true) }
+    }
     val addImages = { if (ed.busy == null) images.launch("image/*") }
 
     val snackbar = remember { SnackbarHostState() }
@@ -87,12 +104,12 @@ fun MainScreen(ed: Editor) {
                 val sideWidth = if (maxWidth >= 760.dp) 380.dp else 320.dp
                 if (maxWidth >= 700.dp || maxWidth > maxHeight * 1.3f) Row {
                     Stage(ed, view, addImages, Modifier.weight(1f).fillMaxHeight())
-                    Side(ed, addImages, Modifier.width(sideWidth).fillMaxHeight())
+                    Side(ed, addImages, { addProject.launch(arrayOf("*/*")) }, Modifier.width(sideWidth).fillMaxHeight())
                 } else Column {
                     // While the keyboard is up, the field being typed in matters more than the preview.
                     val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
                     Stage(ed, view, addImages, Modifier.fillMaxWidth().weight(if (typing) 0.3f else 0.47f))
-                    Side(ed, addImages, Modifier.fillMaxWidth().weight(if (typing) 0.7f else 0.53f))
+                    Side(ed, addImages, { addProject.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth().weight(if (typing) 0.7f else 0.53f))
                 }
             }
         }
@@ -130,6 +147,7 @@ private fun TopBar(ed: Editor, open: () -> Unit, saveAs: () -> Unit) = Row(
             Item("Save project") { ed.save() }
             Item("Save project as…", act = saveAs)
             HorizontalDivider()
+            Item("Print") { ed.export(ExportKind.Print) }
             Item("Fit-test PDF") { ed.export(ExportKind.Fit) }
             Item("Export PNG") { ed.export(ExportKind.Png) }
             Item("Export SVG cut file") { ed.export(ExportKind.Svg) }
@@ -186,12 +204,13 @@ private fun LookMenu(ed: Editor) = Box {
             Check("Bleed (dark band)", p.showBleed) { ed.updatePrefs(p.copy(showBleed = it)) }
             Check("Cut lines", p.showGuides) { ed.updatePrefs(p.copy(showGuides = it)) }
             Check("iPod face", p.showFace) { ed.updatePrefs(p.copy(showFace = it)) }
+            Check("Snap while dragging", p.snap) { ed.updatePrefs(p.copy(snap = it)) }
         }
     }
 }
 
 @Composable
-private fun Side(ed: Editor, addImages: () -> Unit, modifier: Modifier) = Column(modifier.background(Ink.panel)) {
+private fun Side(ed: Editor, addImages: () -> Unit, addProject: () -> Unit, modifier: Modifier) = Column(modifier.background(Ink.panel)) {
     val tab = ed.prefs.tab
     Row(Modifier.fillMaxWidth().height(46.dp)) {
         TABS.forEachIndexed { i, (label, icon) ->
@@ -211,7 +230,7 @@ private fun Side(ed: Editor, addImages: () -> Unit, modifier: Modifier) = Column
         when (tab) {
             0 -> DesignPane(ed, addImages)
             1 -> FitPane(ed)
-            else -> PrintPane(ed)
+            else -> PrintPane(ed, addProject)
         }
     }
 }
@@ -220,12 +239,12 @@ private fun Side(ed: Editor, addImages: () -> Unit, modifier: Modifier) = Column
 
 private val HELP = listOf(
     "Pick your model (iPod classic or iPod Video) in Design, and the insert's shape in Fit.",
-    "Add pictures with Add image, or from a web link. Every picture is a layer: reorder, hide, fade or delete it in Layers. The insert, the click wheel and the centre button each have their own layers.",
-    "Position the selected picture: drag to move it, use two fingers to zoom and rotate it. The dark band is bleed: it gets printed, then cut away.",
+    "Add pictures with Add image, or from a web link, or share one here from your gallery or browser. Add words with Add text. Every picture is a layer: reorder, hide, fade or delete it in Layers. The insert, the click wheel and the centre button each have their own layers.",
+    "Position the selected picture: drag to move it, use two fingers to zoom and rotate it. It snaps to the edges and the middle (turn that off in the preview menu). The dark band is bleed: it gets printed, then cut away.",
     "AI Cut-Out: select a photo layer, press AI Cut-Out and tap the object you want, or let the AI find the subject. It's added as a sticker with an optional outline. The AI runs on this phone; nothing is uploaded.",
     "Turn on the click-wheel ring and the centre-button circle in Fit to print them too, then give them pictures on their own tabs.",
     "Print a fit test first (Fit-test PDF) on plain paper and check it in the shell.",
-    "Export the print PDF and print it at 100% / Actual size. Check that the 50 mm bar measures 50 mm, then cut on the coloured lines.",
+    "Export the print PDF and print it at 100% / Actual size, or print from this phone. Check that the 50 mm bar measures 50 mm (if not, use Printer correction in Print), then cut on the coloured lines.",
 )
 
 @Composable
@@ -250,6 +269,20 @@ private fun Dialogs(ed: Editor) {
             for (n in d.names) Text("• " + n.substringAfterLast('/').substringAfterLast('\\'))
         }
         is Dialog.Rename -> Ask("Rename layer", "Name", ed.doc.layers(ed.now.active).getOrNull(d.index)?.name.orEmpty(), "Rename", close) { ed.rename(d.index, it) }
+        is Dialog.Blurry -> AlertDialog(
+            close, { TextButton({ close(); d.then() }) { Text("Export anyway") } }, dismissButton = { TextButton(close) { Text("Go back") } },
+            title = { Text(if (d.items.size == 1) "This picture will print blurry" else "These pictures will print blurry") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((name, dpi) in d.items.take(6)) Text("• $name: ${dpi.roundToInt()} DPI")
+                    if (d.items.size > 6) Text("and ${d.items.size - 6} more")
+                    Hint("Aim for 300 DPI. Make the picture smaller on the insert, or use a larger version of it.")
+                }
+            },
+        )
+        is Dialog.Text -> TextDialog(d.edit, if (d.edit) ed.now.layer?.text ?: TextSpec() else TextSpec(), close) { ed.putText(it, d.edit) }
+        Dialog.SaveFit -> Ask("Save this fit", "Name", "", "Save", close, "Keeps the fit adjustments, the panel's edges and the piece sizes, to use in other designs.") { ed.saveFit(it) }
+        Dialog.Bar -> BarDialog(ed, close)
         Dialog.Link -> Ask("Add a picture from a link", "Picture or page address", "", "Add", close, "Paste the address of a picture, or of a page with one on it.") { ed.addLink(it) }
         Dialog.Help -> Notice("How to make an insert", close) {
             HELP.forEachIndexed { i, t -> Text("${i + 1}. $t", fontSize = 14.sp, lineHeight = 19.sp) }
@@ -282,6 +315,66 @@ private fun Ask(title: String, label: String, start: String, ok: String, close: 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hint.isNotEmpty()) Hint(hint)
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true)
+            }
+        },
+    )
+}
+
+@Composable
+private fun BarDialog(ed: Editor, close: () -> Unit) {
+    var text by remember { mutableStateOf("50") }
+    val corrected = ed.prefs.barMm != BAR_MM
+    val mm = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
+    AlertDialog(
+        close,
+        { TextButton({ close(); ed.measuredBar(mm!!) }, enabled = mm != null) { Text("Apply") } },
+        dismissButton = {
+            Row {
+                if (corrected) TextButton({ close(); ed.updatePrefs(ed.prefs.copy(barMm = BAR_MM)) }) { Text("Remove") }
+                TextButton(close) { Text("Cancel") }
+            }
+        },
+        title = { Text("Correct the print size") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Measure the 50 mm bar on a sheet you printed at 100% / Actual size${if (corrected) ", with the correction as it is now" else ""}. " +
+                        "If it isn't exactly 50 mm, type what it measures and later sheets are scaled to make up for it.", fontSize = 14.sp, lineHeight = 19.sp,
+                )
+                OutlinedTextField(
+                    text, { text = it }, Modifier.fillMaxWidth(), label = { Text("The bar measures (mm)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun TextDialog(edit: Boolean, start: TextSpec, close: () -> Unit, done: (TextSpec) -> Unit) {
+    var t by remember { mutableStateOf(start) }
+    val picture = remember(t) { drawText(t, 600)?.first?.asImageBitmap() }
+    AlertDialog(
+        close, { TextButton({ close(); done(t) }, enabled = picture != null) { Text(if (edit) "Apply" else "Add") } }, dismissButton = { TextButton(close) { Text("Cancel") } },
+        title = { Text(if (edit) "Edit text" else "Add text") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(t.text, { t = t.copy(text = it) }, Modifier.fillMaxWidth(), label = { Text("Your text") }, maxLines = 4)
+                Box(Modifier.fillMaxWidth().height(90.dp).background(Color(0xFF4A4E57), RoundedCornerShape(8.dp)).padding(6.dp), Alignment.Center) {
+                    if (picture != null) Image(picture, "How the text looks", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                }
+                Line("Font") { Choice(TextFont.entries.map { it to it.label }, t.font, Modifier.width(150.dp), "Font") { t = t.copy(font = it) } }
+                Segments(listOf("left" to "Left", "center" to "Centred", "right" to "Right"), t.align) { t = t.copy(align = it) }
+                Row {
+                    Box(Modifier.weight(1f)) { Check("Bold", t.bold) { t = t.copy(bold = it) } }
+                    Box(Modifier.weight(1f)) { Check("Italic", t.italic) { t = t.copy(italic = it) } }
+                }
+                Line("Text colour") { ColorButton("Text colour", t.color) { t = t.copy(color = it) } }
+                Line("Outline colour") { ColorButton("Outline colour", t.outlineColor, t.outline > 0) { t = t.copy(outlineColor = it) } }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Outline", color = Ink.text2, fontSize = 13.5.sp)
+                    Slider(t.outline.toFloat(), { t = t.copy(outline = it.roundToInt().toDouble()) }, Modifier.weight(1f).semantics { contentDescription = "Outline thickness" }, valueRange = 0f..20f)
+                }
             }
         },
     )

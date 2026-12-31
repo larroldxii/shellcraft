@@ -98,7 +98,7 @@ async function ensureModels(kind, ask) {
   const total = missing.reduce((a, m) => a + m.bytes, 0);
   const go = await ask('Download AI model',
     `<p><b>${what}</b> needs a one-time download of about <b>${fmtMb(total)}</b>.</p>
-     <p>It runs on this ${S.android ? 'phone' : 'computer'} afterwards: your pictures are never uploaded.</p>`,
+     <p>It runs on this computer afterwards: your pictures are never uploaded.</p>`,
     [['cancel', 'Not now'], ['go', 'Download', 'primary']]);
   if (go !== 'go') return false;
   busy(`Downloading the ${what.toLowerCase()} model…`, 0);

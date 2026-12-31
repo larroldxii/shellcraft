@@ -3,7 +3,7 @@
 // and reopening, pictures from web links - and logs PASS / FAIL lines through the `log` command. Writes its files into
 // <folder>/out. The link checks need the internet (their test pictures are in the GitHub repo).
 
-import { S, canon, commit, currentLayer, invoke, isDirty } from './state.js';
+import { S, canon, commit, currentLayer, imagesInUse, invoke, isDirty, savePrefs } from './state.js';
 import { fitPlacement, pieceArea } from './geo.js';
 import { cutoutState } from './cutout.js';
 
@@ -21,8 +21,29 @@ export async function run(dir, api) {
   const $ = (id) => document.getElementById(id);
   const fire = (el, type = 'change') => el.dispatchEvent(new Event(type, { bubbles: true }));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const openDialog = () => document.querySelector('#modal:not(.hidden) #modalTitle')?.textContent || '';
+  const press = (label) => [...document.querySelectorAll('#modalButtons button')].find((b) => b.textContent === label)?.click();
+  const waitForDialog = async () => { for (let i = 0; i < 100 && !openDialog(); i++) await wait(50); };
+  // Leave the user's own settings as they were found.
+  const kept = structuredClone(S.prefs);
+  S.prefs.fits = [];
+  S.prefs.bar_mm = 50;
+  S.prefs.snap = false;
+
+  const blank = structuredClone(S.doc);
 
   try {
+    // ---- a design left by an earlier run that was killed (the end of this test leaves one)
+    if (await invoke('recovery_count')) {
+      const bringing = api.recover();
+      await waitForDialog();
+      ok(openDialog() === 'Unsaved design found', 'a crashed run\'s design is offered');
+      press('Bring it back');
+      ok(await bringing && isDirty() && currentLayer()?.name === 'Left by a crash' && S.images.size > 0, 'and comes back, still unsaved');
+      ok(await invoke('recovery_count') === 0, 'its old copy is gone');
+      await api.applyOpened({ doc: blank, extras: {}, images: [], missing: [], path: '', name: '' });
+    }
+
     // ---- adding pictures
     const photo = await api.addImagePath(`${dir}${sep}photo.jpg`);
     ok(photo.width === 1800 && photo.height === 1200, 'photo size read', `${photo.width}x${photo.height}`);
@@ -71,6 +92,21 @@ export async function run(dir, api) {
     ok(p.zoom > z, 'Alt+scroll zooms the view');
     p.fitView();
     p.draw();
+    // snapping: dropped a few pixels from the middle of the insert, it lands on it; Alt leaves it be
+    const area = pieceArea(S.doc, S.layout.shapes, 'panel');
+    const dragTo = (x, y, extra) => {
+      const v2 = p.view, at = l.placement;
+      const fx = r.left + v2.tx + at.cx * v2.s, fy = r.top + v2.ty + at.cy * v2.s;
+      const gx = r.left + v2.tx + x * v2.s, gy = r.top + v2.ty + y * v2.s;
+      pe('pointerdown', fx, fy, extra); pe('pointermove', gx, gy, extra); pe('pointerup', gx, gy, extra);
+    };
+    const mid = area.x + area.w / 2, near4 = mid + 4 / p.view.s;
+    S.prefs.snap = true;
+    dragTo(near4, l.placement.cy);
+    ok(near(l.placement.cx, mid), 'a picture dragged near the middle snaps to it', `${(l.placement.cx - mid).toFixed(3)} mm off`);
+    dragTo(near4, l.placement.cy, { altKey: true });
+    ok(near(l.placement.cx, near4, 1e-3), 'Alt drags without snapping');
+    S.prefs.snap = false;
     // two-finger pinch on the picture: spread the fingers to twice the distance
     const t = (type, id, x, y) => cv.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: id, button: 0, pointerType: 'touch', bubbles: true }));
     const s0 = l.placement.scale;
@@ -86,6 +122,53 @@ export async function run(dir, api) {
     ok(S.doc.stacks.panel.length === 1, 'delete layer');
     await api.doUndo();
     ok(S.doc.stacks.panel.length === 2, 'undo brings the layer back');
+
+    // ---- picture adjustments
+    const look = () => { p.draw(); return cv.toDataURL(); };
+    const plain = look();
+    $('adGrey').click();
+    ok(currentLayer().adjust?.saturation === -100 && $('adSat').value === '-100' && look() !== plain, 'Black and white');
+    $('adBright').value = '35'; fire($('adBright'), 'input'); fire($('adBright'));
+    ok(currentLayer().adjust.brightness === 35 && !S.sliding, 'Brightness slider');
+    $('adReset').click();
+    ok(!currentLayer().adjust && look() === plain, 'Reset brings the picture back');
+    $('adContrast').value = '20'; fire($('adContrast'), 'input'); fire($('adContrast'));
+
+    // ---- text
+    const typing = api.addText();
+    ok(openDialog() === 'Add text' && document.querySelector('#modalButtons .primary').disabled, 'Text opens its dialog');
+    $('txText').value = 'My iPod\n1234'; $('txFont').value = 'serif'; $('txColor').value = '#ffcc00';
+    fire($('txText'), 'input');
+    press('Add');
+    const words = await typing;
+    ok(!!words && words.name === 'My iPod' && words.text.font === 'serif' && currentLayer() === words, 'text added as a layer');
+    const letter = words.placement.scale * words.text.px, where = [words.placement.cx, words.placement.cy];
+    ok(words.placement.scale * S.images.get(words.image).width < area.w && !$('btnEditText').classList.contains('hidden'), 'text fits inside the insert and can be edited');
+    const editing = api.editText();
+    ok(openDialog() === 'Edit text' && $('txText').value === 'My iPod\n1234' && $('txFont').value === 'serif', 'editing starts from what was typed');
+    $('txText').value = 'A much longer title'; fire($('txText'), 'input');
+    press('Apply');
+    await editing;
+    ok(currentLayer().text.text === 'A much longer title' && near(currentLayer().placement.scale * currentLayer().text.px, letter) && currentLayer().placement.cx === where[0], 'edited text keeps its place and letter size');
+    api.deleteLayer();
+    S.selected.panel = 1;
+    api.syncAll();
+
+    // ---- blurry pictures are pointed out before exporting
+    const sharp = currentLayer().placement.scale;
+    currentLayer().placement.scale = 0.5;
+    const exporting = api.doExport('png');
+    await wait(50);
+    ok(openDialog() === 'This picture will print blurry', 'blurry warning', openDialog());
+    press('Go back');
+    await exporting;
+    currentLayer().placement.scale = sharp;
+    ok(api.blurry(S.doc).length === 0, 'no warning once it is sharp');
+
+    // ---- the unsaved design is kept, in case of a crash
+    commit();
+    await api.autosave();
+    ok(await invoke('recovery_count') === 0, 'a running app does not offer its own design');
 
     // ---- AI cut-out: a tap on the photo's middle, then auto-select (downloading models if needed)
     const waitFor = async (cond, ms, what) => {
@@ -106,6 +189,8 @@ export async function run(dir, api) {
     const nBefore = S.doc.stacks.panel.length;
     let t0 = Date.now();
     let pending = api.cutOut();
+    let cutouts = 0;
+    try {
     await waitFor(() => cutoutState()?.fit && $('coBusy').classList.contains('hidden'), 900000, 'the cut-out window to be ready');
     const cs = cutoutState();
     cs.tap(cs.pw / 2, cs.ph / 2);
@@ -133,6 +218,13 @@ export async function run(dir, api) {
     await api.doUndo();
     ok(S.doc.stacks.panel.length === nBefore + 1, 'undo removes the cut-out');
     await api.doUndo(true);
+    cutouts = 2;
+    } catch (e) { // no models and no way to get them: carry on with the rest
+      ok(false, 'AI cut-out', e.message);
+      for (let i = 0; i < 5 && openDialog(); i++) { document.querySelector('#modalButtons button').click(); await wait(100); }
+      if (!$('cutout').classList.contains('hidden')) $('coCancel').click();
+      await pending;
+    }
 
     // ---- fit options through the controls
     $('coverage').value = 'lower'; fire($('coverage'));
@@ -164,20 +256,49 @@ export async function run(dir, api) {
     await wait(300);
     ok(near(S.layout.shapes.outline.x, S.doc.geometry.lower_side + 0.5), 'outline inset');
 
+    // ---- saved fits
+    const saving = api.saveFit();
+    $('fitName').value = 'Test fit';
+    press('Save');
+    await saving;
+    ok(S.prefs.fits.length === 1 && $('fitProfile').value === 'Test fit', 'fit saved');
+    $('inset').value = '0.1'; fire($('inset'));
+    $('fitApply').click();
+    await wait(300);
+    ok(S.doc.options.outline_inset === 0.5 && near(S.layout.shapes.outline.x, S.doc.geometry.lower_side + 0.5), 'saved fit used again');
+    $('fitDelete').click();
+    ok(S.prefs.fits.length === 0 && $('fitApply').disabled, 'fit deleted');
+
+    // ---- printer correction
+    const measuring = api.askBar();
+    $('barMm').value = '49';
+    press('Apply');
+    await measuring;
+    ok(S.prefs.bar_mm === 49 && $('barInfo').textContent === '102.0%', 'printer correction', $('barInfo').textContent);
+
+    // ---- another design on the sheet
+    await api.addToSheet(`${dir}${sep}C.ipodinsert`);
+    ok(S.sheet.length === 1 && $('sheetList').children.length === 1 && S.fit?.length === 2, 'another project on the sheet', JSON.stringify(S.fit));
+    ok(S.sheet[0].doc.stacks.panel.every((x) => imagesInUse().includes(x.image)), 'its pictures are kept');
+
     // ---- preview options and exports
     $('mirror').checked = true; fire($('mirror'));
     $('cropMarks').checked = true; fire($('cropMarks'));
     $('copies').value = '3'; fire($('copies'));
     ok(S.prefs.print.mirror && S.prefs.print.crop_marks && S.prefs.print.copies === 3, 'print options');
+    const goAhead = setInterval(() => press('Export anyway'), 50); // the test pictures are small
     for (const kind of ['pdf', 'fit', 'png', 'svg']) {
       const n = S.errors || 0;
       await api.doExport(kind);
       ok((S.errors || 0) === n, `export ${kind}`, (S.errors || 0) === n ? '' : document.querySelector('.toast.error:last-child .toast-text')?.textContent);
     }
-    // Exporting again replaces the earlier file (no "name (1)" pile-up in Downloads on Android).
     const n2 = S.errors || 0;
     await api.doExport('pdf');
     ok((S.errors || 0) === n2, 'export pdf again');
+    clearInterval(goAhead);
+    $('sheetList').querySelector('button').click();
+    await wait(200);
+    ok(S.sheet.length === 0 && $('sheetInfo').classList.contains('hidden'), 'taken off the sheet');
 
     // ---- save, reopen, compare
     const e0 = S.errors || 0;
@@ -193,22 +314,16 @@ export async function run(dir, api) {
     while (at < mine.length && mine[at] === theirs[at]) at++;
     ok(theirs === mine, 'reopened project matches', theirs === mine ? '' : `saved …${mine.slice(Math.max(0, at - 80), at + 80)}… reopened …${theirs.slice(Math.max(0, at - 80), at + 80)}…`);
     ok(!isDirty() && S.history.length === 0, 'reopened project is clean');
+    ok(S.prefs.bar_mm === 49 && !JSON.stringify(S.prefs.print).includes('bar_mm'), 'the printer correction is not part of a project');
     const distinct = new Set(['panel', 'wheel', 'button'].flatMap((k) => S.doc.stacks[k].map((l) => l.image))).size;
-    ok(o.images.length === distinct && distinct === 4, 'each picture embedded once (cut-outs included)', `${o.images.length} of ${distinct}`);
+    ok(o.images.length === distinct && distinct === 2 + cutouts, 'each picture embedded once (cut-outs included)', `${o.images.length} of ${distinct}`);
 
     // ---- an old (Python) project
     const old = await invoke('open_project', { path: `${dir}${sep}A.ipodinsert`, dir: null }).catch((e) => ({ err: String(e) }));
     if (!old.err) await api.applyOpened(old);
-    if (S.android) {
-      // Its pictures are paths on a PC: a phone reports them missing and opens the rest.
-      ok(!old.err && old.missing.length === 4 && S.doc.options.wheel_piece, 'Python v4 project opens, PC pictures reported missing', old.err || `${old.missing?.length} missing`);
-    } else {
-      ok(!old.err && S.doc.stacks.panel.length === 2 && S.doc.stacks.wheel.length === 1 && S.doc.stacks.button.length === 1, 'Python v4 project opens', old.err || '');
-    }
+    ok(!old.err && S.doc.stacks.panel.length === 2 && S.doc.stacks.wheel.length === 1 && S.doc.stacks.button.length === 1, 'Python v4 project opens', old.err || '');
 
     // ---- pictures from web links (needs the internet; the test pictures are in the GitHub repo)
-    document.querySelector('#modal:not(.hidden) #modalButtons button')?.click(); // the "missing" message on Android
-    await wait(200);
     const RAW = 'https://raw.githubusercontent.com/larroldxii/shellcraft/main/tests/reference';
     const total = () => ['panel', 'wheel', 'button'].reduce((n, k) => n + S.doc.stacks[k].length, 0);
     const lastErr = () => [...document.querySelectorAll('.toast.error .toast-text')].pop()?.textContent || '';
@@ -263,15 +378,22 @@ export async function run(dir, api) {
     await wait(300);
     ok(total() === n0 && (S.errors || 0) === e1 && $('busy').classList.contains('hidden'), 'pasting plain text is ignored');
 
-    // End on the saved design (for a screenshot), with the "missing" message closed.
-    document.querySelector('#modalButtons button')?.click();
+    // End on the saved design (for a screenshot).
     await api.applyOpened(await invoke('open_project', { path, dir: null }));
     api.setActivePiece('panel');
     api.preview.draw();
     await wait(600);
+    // Leave a change unsaved: kill the app now and the next run finds it.
+    S.selected.panel = S.doc.stacks.panel.length - 1;
+    currentLayer().name = 'Left by a crash';
+    api.syncAll();
+    commit();
+    await api.autosave();
   } catch (e) {
     fail++;
     log(`FAIL exception: ${e?.stack || e}`);
   }
+  S.prefs = { ...kept, tab: S.prefs.tab };
+  savePrefs();
   log(`SELFTEST DONE ${pass} passed, ${fail} failed`);
 }

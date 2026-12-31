@@ -135,3 +135,48 @@ export function stickerPlacement(img, box, at, frac = 0.45) {
     rotation: 0, flip_h: false, flip_v: false,
   };
 }
+
+// ---------------------------------------------------------------- snapping
+
+/** Half the width and height a placed picture takes up, its rotation included. */
+export function halfExtent(img, pl) {
+  const t = (pl.rotation * Math.PI) / 180, c = Math.abs(Math.cos(t)), s = Math.abs(Math.sin(t));
+  return { x: ((img.width * c + img.height * s) * pl.scale) / 2, y: ((img.width * s + img.height * c) * pl.scale) / 2 };
+}
+
+/** Lines a picture on piece `key` snaps to while it's dragged: its centre to `mid`, its sides to `edge`. */
+export function snapLines(doc, shapes, key) {
+  const x = { mid: [], edge: [] }, y = { mid: [], edge: [] };
+  const box = (b, mid = true) => {
+    if (mid) { x.mid.push(b.x + b.w / 2); y.mid.push(b.y + b.h / 2); }
+    x.edge.push(b.x, b.x + b.w);
+    y.edge.push(b.y, b.y + b.h);
+  };
+  const bleed = doc.options.bleed;
+  box(pieceArea(doc, shapes, key));
+  if (key === 'panel') {
+    if (bleed > 0) box(shapes.outline, false);
+    if (shapes.screen) box(shapes.screen);
+    if (shapes.wheel) box(circleBox(shapes.wheel));
+  } else if (bleed > 0) {
+    box(circleBox(key === 'wheel' ? shapes.wheel_piece_home : shapes.button_home), false);
+  }
+  return { x, y };
+}
+
+function snapAxis(c, half, lines, tol) {
+  let best = null;
+  const consider = (at, own) => {
+    const d = at - own;
+    if (Math.abs(d) <= tol && (!best || Math.abs(d) < Math.abs(best.d) - 1e-9)) best = { d, at };
+  };
+  for (const at of lines.mid) consider(at, c);
+  for (const at of lines.edge) { consider(at, c - half); consider(at, c + half); }
+  return best;
+}
+
+/** Nudge a picture's centre onto the nearest lines within `tol` mm. `x` / `y` are the lines it met, or null. */
+export function snapTo(centre, half, lines, tol) {
+  const sx = snapAxis(centre.x, half.x, lines.x, tol), sy = snapAxis(centre.y, half.y, lines.y, tol);
+  return { cx: centre.x + (sx ? sx.d : 0), cy: centre.y + (sy ? sy.d : 0), x: sx ? sx.at : null, y: sy ? sy.at : null };
+}

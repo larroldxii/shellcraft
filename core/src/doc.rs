@@ -122,6 +122,56 @@ impl Placement {
     }
 }
 
+/// Picture adjustments, each -100..100 with 0 for "as it is". Saturation -100 is black and white.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Adjust {
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+}
+
+impl Adjust {
+    pub fn is_none(&self) -> bool {
+        *self == Adjust::default()
+    }
+
+    /// Rows for red, green and blue: three factors and an offset, for values 0..255. The preview
+    /// (ui/js/adjust.js) and the Android app (core/Adjust.kt) use the same numbers.
+    pub fn matrix(&self) -> [[f64; 4]; 3] {
+        let f = |v: f64| 1.0 + v.clamp(-100.0, 100.0) / 100.0;
+        let (gain, k, sat) = (f(self.brightness), f(self.contrast), f(self.saturation));
+        let luma = [0.2126, 0.7152, 0.0722];
+        let mut m = [[0.0; 4]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for c in 0..3 {
+                row[c] = k * gain * (luma[c] * (1.0 - sat) + if r == c { sat } else { 0.0 });
+            }
+            row[3] = 127.5 * (1.0 - k);
+        }
+        m
+    }
+
+    /// Adjust straight (not premultiplied) RGBA pixels in place.
+    pub fn apply(&self, rgba: &mut [u8]) {
+        if self.is_none() {
+            return;
+        }
+        let m = self.matrix();
+        for px in rgba.chunks_exact_mut(4) {
+            let (r, g, b) = (px[0] as f64, px[1] as f64, px[2] as f64);
+            for (c, row) in m.iter().enumerate() {
+                px[c] = (row[0] * r + row[1] * g + row[2] * b + row[3]).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    /// Tells differently adjusted copies of one picture apart.
+    pub fn key(&self) -> String {
+        format!("{}/{}/{}", self.brightness, self.contrast, self.saturation)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layer {
     pub name: String,
@@ -133,6 +183,12 @@ pub struct Layer {
     pub opacity: f64,
     #[serde(default = "d_true")]
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "Adjust::is_none")]
+    pub adjust: Adjust,
+    /// A text layer's wording and look, to edit it again. Its picture is the text already drawn, so
+    /// nothing here needs to understand it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -236,6 +292,12 @@ fn d_guide() -> String {
     DEFAULT_GUIDE_COLOR.into()
 }
 
+fn d_bar() -> f64 {
+    BAR_MM
+}
+
+/// Length of the calibration bar, mm.
+pub const BAR_MM: f64 = 50.0;
 pub const DEFAULT_GUIDE_COLOR: &str = "#ff00ff";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,6 +316,16 @@ pub struct PrintOptions {
     pub mirror: bool,
     #[serde(default = "d_guide")]
     pub guide_color: String,
+    /// What the sheet's 50 mm bar measured on this printer; the sheet is scaled to make up for it.
+    #[serde(default = "d_bar")]
+    pub bar_mm: f64,
+}
+
+impl PrintOptions {
+    /// How much bigger to draw the sheet so it comes out of this printer at its real size.
+    pub fn correction(&self) -> f64 {
+        if (BAR_MM * 0.9..=BAR_MM * 1.1).contains(&self.bar_mm) { BAR_MM / self.bar_mm } else { 1.0 }
+    }
 }
 
 impl Default for PrintOptions {

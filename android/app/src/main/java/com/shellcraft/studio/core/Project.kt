@@ -55,6 +55,7 @@ fun documentFromJson(data: Map<String, Any?>, stacks: Map<Piece, List<Layer>>): 
 
 fun layerFromJson(m: Map<String, Any?>, image: String) = Layer(
     m.str("name", "Picture"), image, Placement.fromJson(m["placement"].obj()), m.num("opacity", 1.0), m.bool("visible", true),
+    Adjust.fromJson(m["adjust"].obj()), (m["text"] as? Map<*, *>)?.let { TextSpec.fromJson(it.obj()) },
 )
 
 private fun stem(p: String) = p.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.').ifEmpty { "Layer" }

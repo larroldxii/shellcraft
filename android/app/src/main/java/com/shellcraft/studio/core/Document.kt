@@ -87,10 +87,16 @@ data class Layer(
     val placement: Placement = Placement(),
     val opacity: Double = 1.0,
     val visible: Boolean = true,
+    val adjust: Adjust = Adjust.NONE,
+    /** A text layer's wording and look, to edit it again (its picture is the text already drawn). */
+    val text: TextSpec? = null,
 ) {
     fun toJson() = linkedMapOf<String, Any?>(
         "name" to name, "image" to image, "placement" to placement.toJson(), "opacity" to opacity, "visible" to visible,
-    )
+    ).also {
+        if (!adjust.none) it["adjust"] = adjust.toJson()
+        if (text != null) it["text"] = text.toJson()
+    }
 }
 
 /** What's being designed. Immutable: every edit makes a new one, which is what undo keeps. */
@@ -114,6 +120,10 @@ data class Document(
         Piece.Wheel -> options.wheelPiece
         Piece.Button -> options.buttonPiece
     }
+
+    /** The printed pictures that will look blurry (name and DPI), worst first. */
+    val blurry get() = Piece.entries.filter(::printed).flatMap(::layers).filter { it.visible && it.opacity > 0 }
+        .map { it.name to printDpi(it.placement.scale) }.filter { it.second < BLURRY_DPI }.sortedBy { it.second }
 
     val hasContent get() = fillBackground || Piece.entries.any { p -> printed(p) && layers(p).any { it.visible } }
 
@@ -142,7 +152,12 @@ data class PrintOptions(
     val ruler: Boolean = true,
     val mirror: Boolean = false,
     val guideColor: String = "#ff00ff",
+    /** What the sheet's 50 mm bar measured on this printer. It belongs to the printer, so projects don't keep it. */
+    val barMm: Double = BAR_MM,
 ) {
+    /** How much bigger to draw the sheet so it comes out of this printer at its real size. */
+    val correction get() = if (barMm in BAR_MM * 0.9..BAR_MM * 1.1) BAR_MM / barMm else 1.0
+
     fun toJson() = linkedMapOf<String, Any?>(
         "paper" to paper.name, "copies" to copies, "guides" to guides, "crop_marks" to cropMarks, "ruler" to ruler,
         "mirror" to mirror, "guide_color" to guideColor,
@@ -155,6 +170,12 @@ data class PrintOptions(
         )
     }
 }
+
+/** Length of the calibration bar, mm. */
+const val BAR_MM = 50.0
+
+/** Below this, a print looks blurry. */
+const val BLURRY_DPI = 150
 
 /** Paper sizes in mm. */
 enum class Paper(val w: Double, val h: Double) { Letter(215.9, 279.4), A4(210.0, 297.0) }
@@ -187,4 +208,4 @@ fun fitPlacement(w: Int, h: Int, pl: Placement, box: RRect, cover: Boolean): Pla
 }
 
 /** An extra picture comes onto a piece at a sticker-like size. */
-fun stickerPlacement(w: Int, h: Int, box: RRect) = Placement(box.cx, box.cy, box.w * 0.45 / max(w, h))
+fun stickerPlacement(w: Int, h: Int, box: RRect, share: Double = 0.45) = Placement(box.cx, box.cy, box.w * share / max(w, h))
