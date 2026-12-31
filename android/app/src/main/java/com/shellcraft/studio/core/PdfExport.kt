@@ -171,9 +171,9 @@ fun exportSheet(designs: List<SheetDesign>, store: ImageStore, po: PrintOptions,
         p.sb.append(matrix(Affine.translate(cx, cy).then(Affine.scale(scale, scale)).then(Affine.translate(-cx, -cy))))
     }
     val name = doc.geometry.name + if (doc.options.coverage == Coverage.Lower) " - below-screen panel" else ""
-    val title = if (several) "Shellcraft - ${designs.size} designs" else if (art) "$name - art insert" else "$name - FIT TEST (plain paper)"
+    val heading = if (several) "Shellcraft - ${designs.size} designs" else if (art) "$name - art insert" else "$name - FIT TEST (plain paper)"
     val note = if (scale == 1.0) "" else " (scaled to ${"%.1f".format(Locale.ROOT, scale * 100)}% for your printer)"
-    p.text(PAGE_MARGIN, PAGE_MARGIN + 2.25 + 0.35 * 3.2, 3.2, title + note, bold = true)
+    p.text(PAGE_MARGIN, PAGE_MARGIN + 2.25 + 0.35 * 3.2, 3.2, heading + note, bold = true)
     p.text(PAGE_MARGIN, PAGE_MARGIN + 4.8 + 2.0 + 0.35 * 2.4, 2.4, buildString {
         append(if (guides != null) "Cut on the coloured lines." else "Cut lines are off - use the SVG or crop marks.")
         val pieces = listOfNotNull("click-wheel ring".takeIf { designs.any { it.doc.shapes.wheelPiece != null } }, "centre-button circle".takeIf { designs.any { it.doc.shapes.button != null } })
