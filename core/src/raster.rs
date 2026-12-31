@@ -10,7 +10,7 @@ use tiny_skia::{
     FillRule, FilterQuality, IntSize, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
 };
 
-use crate::doc::{mirror_around, Affine, Document, Rgba};
+use crate::doc::{mirror_around, Adjust, Affine, Document, Rgba};
 use crate::geometry::{RRect, MM_PER_INCH};
 use crate::images::{self, ImageStore};
 use crate::render::{paint_print, Path, Seg, Surface};
@@ -67,8 +67,8 @@ pub struct ImageCache {
 }
 
 impl ImageCache {
-    fn pixmap(&mut self, store: &ImageStore, id: &str, w: u32, h: u32) -> Option<Rc<Pixmap>> {
-        let key = (id.to_string(), w, h);
+    fn pixmap(&mut self, store: &ImageStore, id: &str, w: u32, h: u32, adjust: &Adjust) -> Option<Rc<Pixmap>> {
+        let key = (format!("{id}/{}", adjust.key()), w, h);
         if let Some(p) = self.sized.get(&key) {
             return Some(p.clone());
         }
@@ -81,7 +81,9 @@ impl ImageCache {
                 d
             }
         };
-        let pm = Rc::new(to_pixmap(&images::resized(&src, w, h))?);
+        let mut img = images::resized(&src, w, h);
+        adjust.apply(&mut img);
+        let pm = Rc::new(to_pixmap(&img)?);
         self.sized.insert(key, pm.clone());
         Some(pm)
     }
@@ -155,14 +157,14 @@ impl Surface for Raster<'_> {
         }
     }
 
-    fn image(&mut self, id: &str, w: f64, h: f64, opacity: f64) {
+    fn image(&mut self, id: &str, w: f64, h: f64, opacity: f64, adjust: &Adjust) {
         if w <= 0.0 || h <= 0.0 || opacity <= 0.0 {
             return;
         }
         // Shrink big pictures to about the output's resolution first, with proper averaging.
         let k = self.state.ctm.scale_factor().min(1.0);
         let (tw, th) = (((w * k).round() as u32).max(1), ((h * k).round() as u32).max(1));
-        let Some(pm) = self.cache.borrow_mut().pixmap(self.store, id, tw, th) else { return };
+        let Some(pm) = self.cache.borrow_mut().pixmap(self.store, id, tw, th, adjust) else { return };
         let m = self
             .state
             .ctm

@@ -1,5 +1,6 @@
 //! Shellcraft's engine: cut geometry, the document model, project files and the
-//! print (PDF), PNG and SVG exports. Shared by the Windows and Android apps.
+//! print (PDF), PNG and SVG exports. The Android app has its own copy of all this in Kotlin; both are
+//! checked against the same files in tests/reference.
 
 pub mod cutout;
 pub mod doc;
@@ -9,6 +10,7 @@ pub mod images;
 pub mod pdf;
 pub mod project;
 pub mod raster;
+pub mod recovery;
 pub mod render;
 pub mod svg;
 

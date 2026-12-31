@@ -113,4 +113,89 @@ class EngineTest {
         assertEquals(Color.RED, edged.bitmap.getPixel(edged.bitmap.width / 2, edged.bitmap.height / 2))
         assertNull(makeSticker(photo, Mask(n, n, FloatArray(n * n)), 4f, Color.WHITE))
     }
+
+    /** Worked out separately, and also checked in the Windows engine and its preview. */
+    private val shared = JsonReader(File(REF, "shared.json").inputStream()).read().obj()
+    private fun List<Any?>.d(i: Int) = (this[i] as Number).toDouble()
+
+    @Test fun adjustmentsMatchTheWindowsApp() {
+        for (v in shared["adjust"].list()) {
+            val c = v.obj()
+            val (r, g, b) = c["in"].list().map { (it as Number).toInt() }
+            val got = Adjust.fromJson(c["adjust"].obj()).apply(Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(r, g, b)) }).getPixel(1, 1)
+            val want = c["out"].list().map { (it as Number).toInt() }
+            for ((x, y) in listOf(Color.red(got), Color.green(got), Color.blue(got)).zip(want)) assertTrue("$c: got ${Integer.toHexString(got)}", kotlin.math.abs(x - y) <= 1)
+        }
+    }
+
+    @Test fun sheetsMatchTheWindowsApp() {
+        for (v in shared["sheet"].list()) {
+            val c = v.obj()
+            val boxes = c["boxes"].list().map { b -> b.list().let { RRect(it.d(0), it.d(1), it.d(2), it.d(3), 0.0) } }
+            val at = sheetPack(boxes, c["page"].list().d(0), c["page"].list().d(1), c["marks"] as Boolean)
+            for ((got, want) in at.zip(c["at"].list())) {
+                if (want == null) { assertNull("$c", got); continue }
+                assertEquals("$c", want.list().d(0), got!!.x, 1e-9)
+                assertEquals("$c", want.list().d(1), got.y, 1e-9)
+            }
+        }
+        // Copies of one design land where they always did.
+        val s = Document(PRESETS[0]).shapes
+        for (paper in Paper.entries) for (marks in listOf(false, true)) for (n in 1..8) {
+            val old = sheetCells(s, 0.5, paper, n, marks)
+            val new = sheetPack(List(n) { s.artBounds(0.5) }, paper.w, paper.h, marks).filterNotNull()
+            assertEquals(old.size, new.size)
+            for ((a, b) in old.zip(new)) { assertEquals(a.x, b.x, 1e-9); assertEquals(a.y, b.y, 1e-9) }
+        }
+    }
+
+    @Test fun snappingMatchesTheWindowsApp() {
+        for (v in shared["snap"].list()) {
+            val c = v.obj()
+            fun lines(k: String) = c["lines"].obj()[k].obj().let { l -> Lines(l["mid"].list().map { (it as Number).toDouble() }, l["edge"].list().map { (it as Number).toDouble() }) }
+            fun pt(k: String) = c[k].list().let { Pt(it.d(0), it.d(1)) }
+            val got = snapTo(pt("centre"), pt("half"), SnapLines(lines("x"), lines("y")), c.num("tol", 0.0))
+            val want = c["out"].list().map { (it as Number?)?.toDouble() }
+            assertEquals("$c", want[0]!!, got.cx, 1e-9)
+            assertEquals("$c", want[1]!!, got.cy, 1e-9)
+            assertEquals("$c", want.drop(2), listOf(got.x, got.y))
+        }
+    }
+
+    @Test fun textAndAdjustmentsSurviveProjects() {
+        val store = tempStore()
+        val (bmp, made) = drawText(TextSpec("My iPod\n1234", TextFont.Serif, italic = true, color = "#ffcc00", outline = 0.0))!!
+        assertTrue("${bmp.width} x ${bmp.height}", maxOf(bmp.width, bmp.height) in 1000..3100 && made.px > 100)
+        // Cropped to its ink: something in every edge row and column, nothing cut off.
+        fun ink(xs: IntRange, ys: IntRange) = xs.any { x -> ys.any { y -> bmp.getPixel(x, y) ushr 24 > 100 } }
+        val e = 12
+        assertTrue(ink(0..e, 0 until bmp.height) && ink(bmp.width - e until bmp.width, 0 until bmp.height) && ink(0 until bmp.width, 0..e) && ink(0 until bmp.width, bmp.height - e until bmp.height))
+        assertTrue(!ink(0..0, 0 until bmp.height) && !ink(0 until bmp.width, 0..0))
+        assertNull(drawText(TextSpec(" \n ")))
+        val img = store.add(ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray(), made.name)
+        val layer = Layer(made.name, img.id, Placement(30.0, 50.0, 0.01), adjust = Adjust(10.0, -20.0, -100.0), text = made)
+        val doc = Document(PRESETS[0]).withLayers(Piece.Panel, listOf(layer))
+        val file = File(OUT, "text.shellcraft")
+        file.outputStream().use { saveProject(doc, store, Extras(PRESETS[0].name, emptyMap(), Piece.Panel, "clear", "white", PrintOptions(barMm = 49.0), 600, true), it) }
+        val again = file.inputStream().use { loadProject(it, tempStore()) }
+        assertEquals(layer.copy(image = ""), again.doc.allLayers[0].copy(image = ""))
+        assertTrue("the printer's correction stays with the printer", "bar_mm" !in file.readText())
+    }
+
+    @Test fun mixedAndCorrectedSheets() {
+        val store = tempStore()
+        val a = openReference("A", store).doc
+        val c = openReference("C", store).doc
+        for (bar in listOf(50.0, 49.0)) {
+            val out = File(OUT, "sheet-$bar.pdf")
+            val n = out.outputStream().buffered().use { exportSheet(listOf(SheetDesign(a, 1), SheetDesign(c, 2)), store, PrintOptions(barMm = bar), true, it) }
+            assertEquals(sheetPlaces(listOf(SheetDesign(a, 1), SheetDesign(c, 2)), PrintOptions(), true).size, n)
+        }
+        assertEquals(50.0 / 49, PrintOptions(barMm = 49.0).correction, 1e-12)
+        assertEquals(1.0, PrintOptions(barMm = 20.0).correction, 0.0)
+        val f = Fit.of("Mine", a.copy(options = a.options.copy(outlineInset = 0.7)))
+        assertEquals(f, Fit.fromJson(f.toJson()))
+        assertEquals(0.7, f.use(a).options.outlineInset, 0.0)
+        assertEquals(a.options.coverage, f.use(a).options.coverage)
+    }
 }

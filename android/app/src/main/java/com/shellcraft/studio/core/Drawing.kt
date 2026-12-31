@@ -201,6 +201,7 @@ class CanvasSurface(
             val h = pic.height / 2f
             c.drawBitmap(pic.bitmap, null, RectF(-w, -h, w, h), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
                 alpha = Math.round(l.opacity.coerceIn(0.0, 1.0) * 255).toInt()
+                colorFilter = l.adjust.filter()
             })
             c.restore()
         }
@@ -246,3 +247,49 @@ fun sheetCells(s: Shapes, bleed: Double, paper: Paper, copies: Int, marks: Boole
 }
 
 fun sheetCapacity(s: Shapes, bleed: Double, paper: Paper, marks: Boolean) = sheetCells(s, bleed, paper, 999, marks).size
+
+/**
+ * Face-to-page offsets for sets of different sizes (their art bounds), or null for those that don't fit. They go in
+ * rows, tallest first, each into the first row with room. Sets of one size land exactly where [sheetCells] puts them.
+ */
+fun sheetPack(boxes: List<RRect>, pageW: Double, pageH: Double, marks: Boolean): List<Pt?> {
+    class Row(val y: Double, var w: Double, val h: Double)
+    val eps = 1e-9
+    val pad = if (marks) MARK_GAP + MARK_LEN else 0.5
+    val availW = pageW - 2 * PAGE_MARGIN
+    val availH = pageH - 2 * PAGE_MARGIN - HEADER_H - FOOTER_H
+    val rows = ArrayList<Row>()
+    val at = arrayOfNulls<Pt>(boxes.size)
+    for (i in boxes.indices.sortedByDescending { boxes[it].h }) {
+        val w = boxes[i].w + 2 * pad
+        val h = boxes[i].h + 2 * pad
+        val row = rows.firstOrNull { it.w + CELL_GAP + w <= availW + eps && h <= it.h + eps }
+        if (row != null) {
+            at[i] = Pt(row.w + CELL_GAP, row.y)
+            row.w += CELL_GAP + w
+            continue
+        }
+        val y = rows.lastOrNull()?.let { it.y + it.h + CELL_GAP } ?: 0.0
+        if (rows.isEmpty() || (y + h <= availH + eps && w <= availW + eps)) {
+            at[i] = Pt(0.0, y)
+            rows += Row(y, w, h)
+        }
+    }
+    val gridW = rows.maxOfOrNull { it.w } ?: 0.0
+    val gridH = rows.lastOrNull()?.let { it.y + it.h } ?: 0.0
+    val x0 = (pageW - gridW) / 2
+    val y0 = PAGE_MARGIN + HEADER_H + max(0.0, (availH - gridH) / 2)
+    return boxes.mapIndexed { i, b -> at[i]?.let { Pt(x0 + it.x + pad - b.x, y0 + it.y + pad - b.y) } }
+}
+
+/** A design on the sheet, and how many copies of it to print. */
+class SheetDesign(val doc: Document, val copies: Int)
+
+/** Where each copy goes: the design's index and its offset, for those that fit. */
+fun sheetPlaces(designs: List<SheetDesign>, po: PrintOptions, art: Boolean): List<Pair<Int, Pt>> {
+    fun bleed(d: Document) = if (art) d.options.bleed else 0.0
+    designs.singleOrNull()?.let { d -> return sheetCells(d.doc.shapes, bleed(d.doc), po.paper, d.copies, po.cropMarks).map { 0 to it } }
+    val which = designs.flatMapIndexed { i, d -> List(d.copies) { i } }
+    val at = sheetPack(which.map { designs[it].doc.let { d -> d.shapes.artBounds(bleed(d)) } }, po.paper.w, po.paper.h, po.cropMarks)
+    return which.zip(at).mapNotNull { (i, p) -> p?.let { i to it } }
+}

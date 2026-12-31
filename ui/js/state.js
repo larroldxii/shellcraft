@@ -1,5 +1,7 @@
 // Shared state: the document, selection, preferences, undo history and the pictures on screen.
 
+import { adjustKey, adjustPixels, isAdjusted } from './adjust.js';
+
 const T = window.__TAURI__;
 export const invoke = (cmd, args, opts) => T.core.invoke(cmd, args, opts);
 export const listen = (ev, fn) => T.event.listen(ev, fn);
@@ -10,7 +12,6 @@ export const PIECE_NAMES = { panel: 'Insert', wheel: 'Click wheel', button: 'Cen
 
 export const S = {
   meta: null,            // presets, field lists, defaults (from the Rust side)
-  android: false,
   doc: null,             // { geometry, options, stacks: {panel, wheel, button}, fill_background, background, art_opacity }
   preset: '',
   selected: { panel: -1, wheel: -1, button: -1 },
@@ -23,6 +24,8 @@ export const S = {
   future: [],
   current: '',
   prefs: null,
+  sheet: [],             // other projects printed on the same sheet: { name, doc, copies }
+  sliding: false,        // an adjustment slider is being dragged: draw small copies, quickly
 };
 
 // ---------------------------------------------------------------- preferences (remembered between launches)
@@ -32,7 +35,10 @@ const PREF_DEFAULTS = {
   print: null, png_dpi: 600, svg_art: true,
   look: 'clear', wheel_color: 'white',
   show_parts: true, show_bleed: true, show_guides: true, show_face: true,
-  dir: '', preset: '', tab: 'design',
+  dir: '', preset: '', tab: 'design', snap: true,
+  bar_mm: 50,            // what the 50 mm bar measured on this printer
+  fits: [],              // saved fits: { name, options, geometry }
+  recent: [],            // projects opened or saved lately: { path, name }
 };
 
 export function loadPrefs(defaultPrint) {
@@ -40,11 +46,15 @@ export function loadPrefs(defaultPrint) {
   try { p = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch { /* fresh */ }
   S.prefs = { ...PREF_DEFAULTS, ...p };
   S.prefs.print = { ...defaultPrint, ...(p.print || {}) };
+  delete S.prefs.print.bar_mm; // belongs to the printer, not to a project: see printOptions()
 }
 
 export function savePrefs() {
   try { localStorage.setItem(PREF_KEY, JSON.stringify(S.prefs)); } catch { /* storage full or off */ }
 }
+
+/** The print settings as the exports take them, with this printer's correction. */
+export const printOptions = () => ({ ...S.prefs.print, bar_mm: S.prefs.bar_mm });
 
 // ---------------------------------------------------------------- selection
 
@@ -83,7 +93,8 @@ export function commit() {
   const now = snapshot();
   if (now === S.current) return;
   if (S.current) S.history.push(S.current);
-  if (S.history.length > 200) S.history.shift();  S.current = now;
+  if (S.history.length > 200) S.history.shift();
+  S.current = now;
   S.future = [];
   onChange();
 }
@@ -126,13 +137,13 @@ export const isDirty = () => docJson() !== S.saved;
 
 // ---------------------------------------------------------------- pictures
 
-const PREVIEW_MAX = () => (S.android ? 2048 : 3072);
+const PREVIEW_MAX = 3072;
 
 /** Fetch a stored picture and prepare what the preview needs: a bitmap, a hit-test alpha map, a thumbnail. */
 export async function loadImage(info) {
   if (S.images.has(info.id)) return S.images.get(info.id);
   const blob = await (await fetch(imgUrl(info.id))).blob();
-  const k = Math.min(1, PREVIEW_MAX() / Math.max(info.width, info.height));
+  const k = Math.min(1, PREVIEW_MAX / Math.max(info.width, info.height));
   const opts = k < 1
     ? { resizeWidth: Math.max(1, Math.round(info.width * k)), resizeHeight: Math.max(1, Math.round(info.height * k)), resizeQuality: 'high' }
     : {};
@@ -164,11 +175,34 @@ export async function loadImage(info) {
   return img;
 }
 
-/** Ids of every picture the document or its undo history still uses. */
+/** The bitmap to draw for a picture with these adjustments. */
+export function adjustedBitmap(img, adjust) {
+  if (!isAdjusted(adjust)) return img.bitmap;
+  const k = S.sliding ? Math.min(1, 700 / Math.max(img.bitmap.width, img.bitmap.height)) : 1;
+  const key = `${adjustKey(adjust)}@${k < 1 ? 'small' : 'full'}`;
+  img.adjusted ||= new Map();
+  let c = img.adjusted.get(key);
+  if (!c) {
+    c = new OffscreenCanvas(Math.max(1, Math.round(img.bitmap.width * k)), Math.max(1, Math.round(img.bitmap.height * k)));
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img.bitmap, 0, 0, c.width, c.height);
+    const d = ctx.getImageData(0, 0, c.width, c.height);
+    adjustPixels(d.data, adjust);
+    ctx.putImageData(d, 0, 0);
+  }
+  // Newest last; a few are enough for layers sharing a picture.
+  img.adjusted.delete(key);
+  img.adjusted.set(key, c);
+  if (img.adjusted.size > 4) img.adjusted.delete(img.adjusted.keys().next().value);
+  return c;
+}
+
+/** Ids of every picture the document or its undo history still uses, and those of the other designs on the sheet. */
 export function imagesInUse() {
   const ids = new Set();
   const scan = (doc) => { for (const k of PIECE_KEYS) for (const l of doc.stacks[k]) ids.add(l.image); };
   scan(S.doc);
+  for (const o of S.sheet) scan(o.doc);
   for (const snap of [...S.history, ...S.future]) scan(JSON.parse(snap).doc);
   return [...ids];
 }

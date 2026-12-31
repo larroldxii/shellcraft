@@ -2,18 +2,19 @@
 //
 // Mouse: click a picture to select it, drag to move, scroll to zoom it (Shift = fine), Ctrl+scroll to
 // rotate, double-click to fill. Alt+scroll (or scroll with nothing selected) zooms the view; drag with
-// the middle button, or hold Space, to pan it.
+// the middle button, or hold Space, to pan it. A dragged picture snaps to lines (hold Alt to stop it).
 // Touch: one finger moves the selected picture, two fingers move, zoom and rotate it together.
 
-import { S, currentLayer, layers } from './state.js';
+import { S, adjustedBitmap, currentLayer, layers } from './state.js';
 import {
   bleedBandPath, circlePath, cutLinesPath, insertPath, layerMatrix, normalizeAngle, offsetC, offsetRR, offsetRing,
-  ringPath, rrPath,
+  halfExtent, ringPath, rrPath, snapLines, snapTo,
 } from './geo.js';
 import { drawClearShell, drawInternals, drawMockParts } from './mock.js';
 
 const MARGIN_MM = 6;
 const SELECT = '#4cc2ff';
+const SNAP_PX = 6; // how close (on screen) a dragged picture has to be to snap
 
 export class Preview {
   constructor(canvas, hooks) {
@@ -160,6 +161,7 @@ export class Preview {
   startGesture() {
     const [a, b] = [...this.pointers.values()];
     this.drag = null;
+    this.snapped = null;
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     const layer = currentLayer();
     this.gesture = {
@@ -208,8 +210,17 @@ export class Preview {
       return;
     }
     const m = this.toMm(p.x, p.y);
-    d.layer.placement.cx = d.cx + m.x - d.start.x;
-    d.layer.placement.cy = d.cy + m.y - d.start.y;
+    const pl = d.layer.placement, img = S.images.get(d.layer.image);
+    const to = { x: d.cx + m.x - d.start.x, y: d.cy + m.y - d.start.y };
+    this.snapped = null;
+    if (S.prefs.snap && !e.altKey && img) {
+      const at = snapTo(to, halfExtent(img, pl), snapLines(S.doc, S.layout.shapes, S.active), SNAP_PX / this.view.s);
+      to.x = at.cx;
+      to.y = at.cy;
+      this.snapped = at;
+    }
+    pl.cx = to.x;
+    pl.cy = to.y;
     d.moved = true;
     this.hooks.changed();
   }
@@ -226,6 +237,7 @@ export class Preview {
     }
     if (this.drag && !this.drag.pan && this.drag.moved) this.hooks.commit();
     this.drag = null;
+    if (this.snapped) { this.snapped = null; this.request(); }
     this.canvas.style.cursor = '';
   }
 
@@ -313,7 +325,7 @@ export class Preview {
         const m = layerMatrix(l.placement);
         c.transform(m.a, m.b, m.c, m.d, m.e, m.f);
         c.globalAlpha *= l.opacity;
-        c.drawImage(img.bitmap, -img.width / 2, -img.height / 2, img.width, img.height);
+        c.drawImage(adjustedBitmap(img, l.adjust), -img.width / 2, -img.height / 2, img.width, img.height);
         c.restore();
       }
       c.restore();
@@ -422,6 +434,15 @@ export class Preview {
       ctx.strokeStyle = SELECT;
       ctx.stroke();
       ctx.restore();
+    }
+    if (this.snapped) { // the lines the dragged picture snapped to
+      ctx.beginPath();
+      const { x, y } = this.snapped;
+      if (x !== null) { ctx.moveTo(x, -MARGIN_MM); ctx.lineTo(x, g.face_h + MARGIN_MM); }
+      if (y !== null) { ctx.moveTo(-MARGIN_MM, y); ctx.lineTo(g.face_w + MARGIN_MM, y); }
+      ctx.lineWidth = px;
+      ctx.strokeStyle = '#ff9f43';
+      ctx.stroke();
     }
   }
 

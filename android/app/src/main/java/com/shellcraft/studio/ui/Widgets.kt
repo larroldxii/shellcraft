@@ -218,6 +218,15 @@ fun PercentSlider(label: String, value: Double, min: Float = 0f, enabled: Boolea
         Text("${(value * 100).roundToInt()}%", Modifier.width(42.dp), fontSize = 13.sp, textAlign = TextAlign.End)
     }
 
+/** -100..100, with 0 in the middle. */
+@Composable
+fun AdjustSlider(label: String, value: Double, enabled: Boolean, done: () -> Unit, change: (Double) -> Unit) =
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Text(label, Modifier.width(78.dp), color = Ink.text2, fontSize = 13.5.sp)
+        Slider(value.toFloat(), { change(it.roundToInt().toDouble()) }, Modifier.weight(1f).semantics { contentDescription = label }, enabled, valueRange = -100f..100f, onValueChangeFinished = done)
+        Text("${value.roundToInt()}", Modifier.width(42.dp), fontSize = 13.sp, textAlign = TextAlign.End)
+    }
+
 private val SWATCHES = listOf("#ffffff", "#000000", "#ff00ff", "#ff2fd6", "#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#00c7be", "#2f6fed", "#5856d6", "#8d8d93")
 
 fun hex(argb: Int) = String.format(Locale.ROOT, "#%06x", argb and 0xffffff)

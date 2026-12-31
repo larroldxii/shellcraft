@@ -23,6 +23,7 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.shellcraft.studio.Editor
 import com.shellcraft.studio.Prefs
 import com.shellcraft.studio.ScreenPicture
@@ -35,6 +36,8 @@ import kotlin.math.min
 import kotlin.math.sin
 
 private const val MARGIN_MM = 6.0
+/** How close (on screen) a dragged picture has to be to snap. */
+private val SNAP = 5.dp
 
 /** Where the iPod is on the screen: x = mm * s + tx. */
 class View(val s: Double, val tx: Double, val ty: Double) {
@@ -47,6 +50,9 @@ class ViewState {
     var zoom by mutableFloatStateOf(1f); private set
     var pan by mutableStateOf(Offset.Zero); private set
     var size = Size.Zero
+
+    /** The lines the picture being dragged has snapped to. */
+    var snapped by mutableStateOf<Snapped?>(null)
 
     fun fit() { zoom = 1f; pan = Offset.Zero }
     fun panBy(d: Offset) { pan += d }
@@ -95,7 +101,7 @@ internal fun layerAt(layers: List<Layer>, home: Pt, pictures: Map<String, Screen
     }
 
 /**
- * The iPod with the design on it. Tap a picture to select it; one finger moves the selected picture, two move,
+ * The iPod with the design on it. Tap a picture to select it; one finger moves the selected picture (it snaps to lines), two move,
  * zoom and turn it together. With nothing selected they move and zoom the view.
  */
 @Composable
@@ -113,6 +119,7 @@ fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
                 layerAt(ed.doc.layers(piece), home, pictures)?.let { if (it != ed.now.index) ed.select(it) }
 
                 val start = ed.now.layer?.placement
+                val lines = snapLines(ed.doc, ed.now.active)
                 var moved = false
                 var pair: Pair<PointerId, PointerId>? = null
                 var a0 = Offset.Zero
@@ -125,6 +132,7 @@ fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
                     val on = e.changes.filter { it.pressed }
                     if (on.isEmpty()) break
                     val two = pair
+                    if (on.size >= 2) view.snapped = null
                     if (two == null && on.size >= 2) { // a second finger: from here on it's a pinch
                         pair = on[0].id to on[1].id
                         a0 = on[0].position
@@ -161,7 +169,11 @@ fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
                         val pl = start
                         if (pl != null) {
                             val s = view.view(ed.doc).s
-                            ed.place { pl.copy(cx = pl.cx + (p.x - from.x) / s, cy = pl.cy + (p.y - from.y) / s) }
+                            val to = Pt(pl.cx + (p.x - from.x) / s, pl.cy + (p.y - from.y) / s)
+                            val pic = ed.now.layer?.let { pictures[it.image] }
+                            val snap = if (ed.prefs.snap && pic != null) snapTo(to, halfExtent(pic.width, pic.height, pl), lines, SNAP.toPx() / s) else null
+                            view.snapped = snap
+                            ed.place { pl.copy(cx = snap?.cx ?: to.x, cy = snap?.cy ?: to.y) }
                         } else {
                             view.panBy(p - last)
                             last = p
@@ -169,6 +181,7 @@ fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
                     }
                     e.changes.forEach { it.consume() }
                 }
+                view.snapped = null
                 if (moved && start != null) ed.commit()
             }
         },
@@ -181,6 +194,13 @@ fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
             n.translate(v.tx.toFloat(), v.ty.toFloat())
             n.scale(v.s.toFloat(), v.s.toFloat())
             drawDesign(n, now, prefs, v.s) { id -> pictures[id]?.picture }
+            view.snapped?.let { snap ->
+                val g = now.doc.geometry
+                val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 159, 67); strokeWidth = (1.5.dp.toPx() / v.s).toFloat() }
+                val m = MARGIN_MM.toFloat()
+                snap.x?.toFloat()?.let { n.drawLine(it, -m, it, g.faceH.toFloat() + m, line) }
+                snap.y?.toFloat()?.let { n.drawLine(-m, it, g.faceW.toFloat() + m, it, line) }
+            }
             n.restore()
         }
     }

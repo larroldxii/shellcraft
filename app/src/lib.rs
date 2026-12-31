@@ -1,4 +1,4 @@
-// Shellcraft - Tauri shell, shared by the Windows and Android apps. The real work lives
+// Shellcraft - the Windows app (Tauri). The real work lives
 // in the `shellcraft-core` crate; this file exposes it to the page as commands.
 //
 // The page keeps the document (layers, options) and sends it with each export. Pictures live here,
@@ -12,13 +12,14 @@ use std::sync::{Arc, Mutex};
 
 use shellcraft_core::doc::{Document, PrintOptions, Rgba, PAPERS, PIECES};
 use shellcraft_core::geometry::{self, check_shapes, cut_shapes, FitOptions, Geometry, GEOMETRY_FIELDS};
+use shellcraft_core::recovery::{self, Left, Recovery};
 use shellcraft_core::render::sheet_capacity;
 use shellcraft_core::{cutout, fetch, images, pdf, project, raster, svg, ImageStore};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::http::{header, Response, StatusCode};
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 #[derive(Default)]
 struct AppState {
@@ -32,6 +33,10 @@ struct AppState {
     /// The AI cut-out in progress.
     cutout: Arc<Mutex<CutoutState>>,
     cutout_cancel: Arc<AtomicBool>,
+    /// Where the unsaved design is kept in case the app crashes (none if the disk won't have it).
+    recovery: Arc<Mutex<Option<Recovery>>>,
+    /// Designs an earlier run left behind, newest first.
+    left: Mutex<Vec<Left>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -40,14 +45,11 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
 }
 
-const ANDROID: bool = cfg!(target_os = "android");
-
 // ---------- setup and layout ----------
 
 #[tauri::command]
 fn init() -> Value {
     json!({
-        "platform": if ANDROID { "android" } else { "windows" },
         "version": env!("CARGO_PKG_VERSION"),
         "presets": geometry::presets(),
         "fields": GEOMETRY_FIELDS.iter().map(|(title, items)| json!({
@@ -134,12 +136,12 @@ fn add_image_path(state: State<'_, AppState>, path: String) -> Res<ImageInfo> {
 }
 
 /// A picture from a web link: the picture itself, a page that shows one, or a `data:` URL
-/// (core/src/fetch.rs). On Windows a pasted file path works too.
+/// (core/src/fetch.rs). A pasted file path works too.
 #[tauri::command]
 async fn add_image_url(state: State<'_, AppState>, url: String) -> Res<ImageInfo> {
     let store = state.store.clone();
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<ImageInfo> {
-        let (bytes, name, source) = match fetch::local_file(&url).filter(|_| !ANDROID) {
+        let (bytes, name, source) = match fetch::local_file(&url) {
             Some(p) => {
                 let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 (std::fs::read(&p)?, name, p.to_string_lossy().into_owned())
@@ -167,42 +169,50 @@ fn keep_images(state: State<'_, AppState>, ids: Vec<String>) {
 
 #[derive(Serialize)]
 struct Saved {
-    /// Where it was written (a file in the app's cache on Android, until the page hands it on).
     path: String,
-    /// File name to show (and to save under in Downloads on Android).
     name: String,
-    mime: &'static str,
     message: String,
 }
 
-/// Desktop: ask where to save. Android: a file in the app's cache, which the page then puts in
-/// Downloads (or shares) through the Android side. `to` skips the question (the self-test).
-#[cfg_attr(target_os = "android", allow(unused_variables))]
-async fn destination(app: &AppHandle, title: &str, name: &str, ext: &str, filter: &str, dir: Option<String>, to: Option<String>) -> Res<Option<PathBuf>> {
+/// Ask where to save. `to` skips the question (the self-test).
+async fn destination(app: &AppHandle, title: &str, name: &str, ext: &str, filter: &str, dir: Option<String>, to: Option<String>) -> Option<PathBuf> {
     if let Some(dir) = to.filter(|_| self_test().is_some()) {
-        return Ok(Some(Path::new(&dir).join(name)));
+        return Some(Path::new(&dir).join(name));
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        let mut d = rfd::AsyncFileDialog::new().set_title(title).set_file_name(name).add_filter(filter, &[ext]);
-        if let Some(dir) = dir.filter(|d| Path::new(d).is_dir()) {
-            d = d.set_directory(dir);
-        }
-        if let Some(w) = app.get_webview_window("main") {
-            d = d.set_parent(&w);
-        }
-        Ok(d.save_file().await.map(|h| h.path().to_path_buf()))
+    let mut d = rfd::AsyncFileDialog::new().set_title(title).set_file_name(name).add_filter(filter, &[ext]);
+    if let Some(dir) = dir.filter(|d| Path::new(d).is_dir()) {
+        d = d.set_directory(dir);
     }
-    #[cfg(target_os = "android")]
-    {
-        let dir = app.path().app_cache_dir().map_err(err)?.join("out");
-        std::fs::create_dir_all(&dir).map_err(err)?;
-        Ok(Some(dir.join(name)))
+    if let Some(w) = app.get_webview_window("main") {
+        d = d.set_parent(&w);
     }
+    d.save_file().await.map(|h| h.path().to_path_buf())
 }
 
 fn file_name(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Another project printed on the same sheet.
+#[derive(Deserialize)]
+struct SheetDesign {
+    doc: Document,
+    copies: u32,
+}
+
+fn sheet<'a>(doc: &'a Document, print: &PrintOptions, others: &'a [SheetDesign]) -> Vec<(&'a Document, u32)> {
+    std::iter::once((doc, print.copies)).chain(others.iter().map(|o| (&o.doc, o.copies))).collect()
+}
+
+/// How many copies of each design fit on the sheet, this one first.
+#[tauri::command]
+fn sheet_fit(doc: Document, print: PrintOptions, others: Vec<SheetDesign>) -> Vec<u32> {
+    let designs = sheet(&doc, &print, &others);
+    let mut n = vec![0; designs.len()];
+    for (i, _) in pdf::sheet_places(&designs, &print, true) {
+        n[i] += 1;
+    }
+    n
 }
 
 /// Export the print PDF ("pdf"), the fit-test PDF ("fit"), the PNG ("png") or the SVG cut file ("svg").
@@ -214,20 +224,21 @@ async fn export(
     kind: String,
     doc: Document,
     print: PrintOptions,
+    others: Vec<SheetDesign>,
     png_dpi: u32,
     svg_art: bool,
     base: String,
     dir: Option<String>,
     to: Option<String>,
 ) -> Res<Option<Saved>> {
-    let (suffix, ext, filter, mime, title) = match kind.as_str() {
-        "fit" => ("-fit-test.pdf", "pdf", "PDF", "application/pdf", "Save fit-test PDF"),
-        "png" => ("", "png", "PNG image", "image/png", "Save PNG"),
-        "svg" => ("-cut.svg", "svg", "SVG", "image/svg+xml", "Save SVG cut file"),
-        _ => ("-print.pdf", "pdf", "PDF", "application/pdf", "Save print PDF"),
+    let (suffix, ext, filter, title) = match kind.as_str() {
+        "fit" => ("-fit-test.pdf", "pdf", "PDF", "Save fit-test PDF"),
+        "png" => ("", "png", "PNG image", "Save PNG"),
+        "svg" => ("-cut.svg", "svg", "SVG", "Save SVG cut file"),
+        _ => ("-print.pdf", "pdf", "PDF", "Save print PDF"),
     };
     let suffix = if kind == "png" { format!("-{png_dpi}dpi.png") } else { suffix.to_string() };
-    let Some(path) = destination(&app, title, &format!("{base}{suffix}"), ext, filter, dir, to).await? else {
+    let Some(path) = destination(&app, title, &format!("{base}{suffix}"), ext, filter, dir, to).await else {
         return Ok(None);
     };
     let store = state.store.clone();
@@ -248,10 +259,13 @@ async fn export(
             }
             _ => {
                 let fit = kind == "fit";
-                let (bytes, n) = pdf::export_pdf(&doc, &store, &print, !fit)?;
+                // The fit test is about this design's cut lines only.
+                let designs = sheet(&doc, &print, if fit { &[] } else { &others });
+                let wanted: u32 = designs.iter().map(|d| d.1).sum();
+                let (bytes, n) = pdf::export_sheet(&designs, &store, &print, !fit)?;
                 std::fs::write(&out, bytes)?;
                 let mut m = format!("Saved {name} with {n} {}.", if n == 1 { "copy" } else { "copies" });
-                if (n as u32) < print.copies {
+                if (n as u32) < wanted {
                     m += &format!(" Only {n} fit on {}.", print.paper);
                 }
                 m
@@ -261,7 +275,7 @@ async fn export(
     .await
     .map_err(err)?
     .map_err(err)?;
-    Ok(Some(Saved { name: file_name(&path), path: path.to_string_lossy().into_owned(), mime, message }))
+    Ok(Some(Saved { name: file_name(&path), path: path.to_string_lossy().into_owned(), message }))
 }
 
 #[tauri::command]
@@ -275,9 +289,9 @@ async fn save_project(
     dir: Option<String>,
     to: Option<String>,
 ) -> Res<Option<Saved>> {
-    let target = match path.filter(|p| !p.is_empty() && !ANDROID) {
+    let target = match path.filter(|p| !p.is_empty()) {
         Some(p) => PathBuf::from(p),
-        None => match destination(&app, "Save project", &format!("{base}.shellcraft"), "shellcraft", "Shellcraft project", dir, to).await? {
+        None => match destination(&app, "Save project", &format!("{base}.shellcraft"), "shellcraft", "Shellcraft project", dir, to).await {
             Some(p) => p,
             None => return Ok(None),
         },
@@ -296,7 +310,7 @@ async fn save_project(
     .map_err(err)?
     .map_err(err)?;
     let name = file_name(&target);
-    Ok(Some(Saved { message: format!("Saved project {name}."), name, path: target.to_string_lossy().into_owned(), mime: "application/json" }))
+    Ok(Some(Saved { message: format!("Saved project {name}."), name, path: target.to_string_lossy().into_owned() }))
 }
 
 // ---------- opening projects ----------
@@ -307,14 +321,19 @@ struct Opened {
     extras: Value,
     missing: Vec<String>,
     images: Vec<ImageInfo>,
-    /// The project file on this computer (empty when it came from a picker on Android).
+    /// The project file (empty when it was dropped on the window, which doesn't say where it is).
     path: String,
     name: String,
 }
 
 fn opened(store: &ImageStore, bytes: &[u8], path: Option<&Path>, name: String) -> anyhow::Result<Opened> {
-    let read = |p: &Path| if ANDROID { None } else { std::fs::read(p).ok() };
-    let loaded = project::load(bytes, path.and_then(Path::parent), store, &read)?;
+    let loaded = project::load(bytes, path.and_then(Path::parent), store, &|p| std::fs::read(p).ok())?;
+    let path = path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(ready(store, loaded, path, name))
+}
+
+/// What the page needs to show a project.
+fn ready(store: &ImageStore, loaded: project::Loaded, path: String, name: String) -> Opened {
     let mut seen = HashSet::new();
     let images = loaded
         .doc
@@ -323,20 +342,19 @@ fn opened(store: &ImageStore, bytes: &[u8], path: Option<&Path>, name: String) -
         .filter(|(_, l)| seen.insert(l.image.clone()))
         .filter_map(|(_, l)| store.get(&l.image).map(|i| ImageInfo { id: l.image.clone(), name: i.name.clone(), width: i.width, height: i.height }))
         .collect();
-    Ok(Opened {
+    Opened {
         doc: loaded.doc,
         extras: loaded.extras,
         missing: loaded.missing,
         images,
-        path: path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        path,
         name,
-    })
+    }
 }
 
-/// Desktop: open a project from a path, or ask for one when there's none.
+/// Open a project from a path, or ask for one when there's none.
 #[tauri::command]
 async fn open_project(app: AppHandle, state: State<'_, AppState>, path: Option<String>, dir: Option<String>) -> Res<Option<Opened>> {
-    #[cfg(not(target_os = "android"))]
     let path = match path {
         Some(p) => PathBuf::from(p),
         None => {
@@ -353,14 +371,6 @@ async fn open_project(app: AppHandle, state: State<'_, AppState>, path: Option<S
             }
         }
     };
-    #[cfg(target_os = "android")]
-    let path = {
-        let _ = (&app, dir);
-        match path {
-            Some(p) => PathBuf::from(p),
-            None => return Ok(None),
-        }
-    };
     let store = state.store.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path)?;
@@ -372,11 +382,56 @@ async fn open_project(app: AppHandle, state: State<'_, AppState>, path: Option<S
     .map_err(err)
 }
 
-/// A project the page read itself (Android's picker, or a file dropped on the window). Header: `x-name`.
+/// A project dropped on the window. Header: `x-name`.
 #[tauri::command]
 fn open_project_bytes(state: State<'_, AppState>, request: Request<'_>) -> Res<Opened> {
     let bytes = raw_body(&request)?;
     opened(&state.store, &bytes, None, header_str(&request, "x-name")).map_err(err)
+}
+
+// ---------- recovering an unsaved design (core/src/recovery.rs) ----------
+
+/// Keep the unsaved design, or (with no `doc`) forget it: it's saved, or there's nothing in it.
+#[tauri::command]
+async fn autosave(state: State<'_, AppState>, doc: Option<Document>, extras: Value, project: Value) -> Res<()> {
+    let store = state.store.clone();
+    let recovery = state.recovery.clone();
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut r = recovery.lock().unwrap();
+        match (r.as_mut(), doc) {
+            (Some(r), Some(doc)) => r.save(&doc, &store, &extras, &project),
+            (Some(r), None) => r.clear(),
+            (None, _) => Ok(()),
+        }
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+/// How many designs an earlier run left behind.
+#[tauri::command]
+fn recovery_count(state: State<'_, AppState>) -> usize {
+    state.left.lock().unwrap().len()
+}
+
+/// Bring back the newest design left behind. Its copy stays until `recovery_done`.
+#[tauri::command]
+fn recovery_open(state: State<'_, AppState>) -> Res<Option<Opened>> {
+    let left = state.left.lock().unwrap();
+    let Some(l) = left.first() else { return Ok(None) };
+    let (loaded, project) = l.load(&state.store).map_err(err)?;
+    let text = |k: &str| project.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Ok(Some(ready(&state.store, loaded, text("path"), text("name"))))
+}
+
+/// The newest design left behind is no longer needed.
+#[tauri::command]
+fn recovery_done(state: State<'_, AppState>) {
+    let mut left = state.left.lock().unwrap();
+    if !left.is_empty() {
+        left.remove(0).discard();
+    }
 }
 
 // ---------- AI cut-out (core/src/cutout.rs) ----------
@@ -388,14 +443,13 @@ struct CutoutState {
     tap: Option<Arc<cutout::TapModels>>,
 }
 
-/// Where the AI models are kept, then where else to look. Windows: the earlier Python app's folder
-/// too, so models it already downloaded aren't fetched again.
+/// Where the AI models are kept, then where else to look: the earlier Python app's folder, so models it already downloaded aren't fetched again.
 fn model_dirs(app: &AppHandle) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(d) = app.path().app_local_data_dir() {
         dirs.push(d.join("models"));
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|_| !ANDROID) {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         dirs.push(PathBuf::from(local).join("iPodInsertDesigner").join("models"));
     }
     dirs
@@ -598,16 +652,9 @@ fn cutout_end(state: State<'_, AppState>) {
 // ---------- window and system ----------
 
 /// Self-test mode: a folder of test pictures (results go in its `out`), if there is one. The page then
-/// runs ui/js/selftest.js instead of waiting for the user. Windows: the folder in SHELLCRAFT_SELFTEST.
-/// Android: `selftest` in the app's external files folder, which only adb can make.
+/// runs ui/js/selftest.js instead of waiting for the user. The folder is in SHELLCRAFT_SELFTEST.
 #[tauri::command]
 fn self_test() -> Option<String> {
-    #[cfg(target_os = "android")]
-    {
-        let d = "/storage/emulated/0/Android/data/com.shellcraft.studio/files/selftest";
-        Path::new(d).join("photo.jpg").is_file().then(|| d.to_string())
-    }
-    #[cfg(not(target_os = "android"))]
     std::env::var("SHELLCRAFT_SELFTEST").ok().filter(|d| Path::new(d).is_dir())
 }
 
@@ -615,7 +662,7 @@ fn self_test() -> Option<String> {
 #[tauri::command]
 fn log(msg: String) {
     eprintln!("[page] {msg}");
-    // During a self-test, also into its out\log.txt (Android keeps no stderr).
+    // During a self-test, also into its out\log.txt (a Windows app has no stderr to read).
     if let Some(dir) = self_test() {
         use std::io::Write;
         let out = Path::new(&dir).join("out");
@@ -640,7 +687,7 @@ fn close_app(app: AppHandle, state: State<'_, AppState>) {
     }
 }
 
-/// A file the app was started with (Windows: a double-clicked project or picture).
+/// A file the app was started with (a double-clicked project or picture).
 #[tauri::command]
 fn startup_file(state: State<'_, AppState>) -> Option<String> {
     state.startup.lock().unwrap().take()
@@ -671,7 +718,7 @@ fn reveal(path: String, open: bool) -> Res<()> {
 
 // ---------- pictures for the page ----------
 
-/// `img://localhost/<id>` (http://img.localhost/<id> on Windows and Android): a stored picture's bytes.
+/// `img://localhost/<id>` (http://img.localhost/<id> on Windows): a stored picture's bytes.
 fn serve_image(store: &ImageStore, uri: &str) -> Response<Cow<'static, [u8]>> {
     let id = uri.rsplit('/').next().unwrap_or("").split('?').next().unwrap_or("");
     match store.get(id) {
@@ -687,16 +734,29 @@ fn serve_image(store: &ImageStore, uri: &str) -> Response<Cow<'static, [u8]>> {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let state = AppState::default();
-    if !ANDROID {
-        *state.startup.lock().unwrap() = std::env::args().skip(1).find(|a| Path::new(a).is_file());
-    }
+    *state.startup.lock().unwrap() = std::env::args().skip(1).find(|a| Path::new(a).is_file());
     let store = state.store.clone();
     tauri::Builder::default()
         .manage(state)
         .register_uri_scheme_protocol("img", move |_ctx, request| serve_image(&store, &request.uri().to_string()))
+        .setup(|app| {
+            // The self-test keeps its copies apart from the user's own.
+            let root = match self_test() {
+                Some(d) => Some(Path::new(&d).join("out").join("recovery")),
+                None => app.path().app_local_data_dir().ok().map(|d| d.join("recovery")),
+            };
+            if let Some(root) = root {
+                let state = app.state::<AppState>();
+                *state.left.lock().unwrap() = recovery::left_behind(&root);
+                match Recovery::new(&root) {
+                    Ok(r) => *state.recovery.lock().unwrap() = Some(r),
+                    Err(e) => eprintln!("No copy of unsaved designs will be kept: {e:#}"),
+                }
+            }
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
@@ -714,6 +774,11 @@ pub fn run() {
             add_image_url,
             keep_images,
             export,
+            sheet_fit,
+            autosave,
+            recovery_count,
+            recovery_open,
+            recovery_done,
             save_project,
             open_project,
             open_project_bytes,
@@ -732,6 +797,17 @@ pub fn run() {
             cutout_finish,
             cutout_end,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Shellcraft");
+        .build(tauri::generate_context!())
+        .expect("error while starting Shellcraft")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+                // Ending with unsaved changes nobody was asked about (Windows shutting down): keep the copy.
+                if !state.dirty.load(Ordering::Relaxed) || state.closing.load(Ordering::Relaxed) {
+                    if let Some(r) = state.recovery.lock().unwrap().take() {
+                        r.finish();
+                    }
+                }
+            }
+        });
 }

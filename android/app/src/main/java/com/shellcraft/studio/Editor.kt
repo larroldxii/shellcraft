@@ -68,12 +68,21 @@ sealed interface Dialog {
     class Unsaved(val what: String, val then: () -> Unit) : Dialog
     class Missing(val names: List<String>) : Dialog
     class Rename(val index: Int) : Dialog
+    /** Pictures that will print blurry: [then] goes ahead anyway. */
+    class Blurry(val items: List<Pair<String, Double>>, val then: () -> Unit) : Dialog
+    /** Add a text layer, or edit the selected one. */
+    class Text(val edit: Boolean) : Dialog
+    data object SaveFit : Dialog
+    data object Bar : Dialog
     data object Link : Dialog
     data object Help : Dialog
     data object About : Dialog
 }
 
-enum class ExportKind { Fit, Pdf, Png, Svg }
+enum class ExportKind { Fit, Pdf, Png, Svg, Print }
+
+/** Another project printed on the same sheet. */
+data class SheetItem(val name: String, val doc: Document, val copies: Int)
 
 /** The app's state and everything that can be done to it. */
 class Editor(private val app: Application) : AndroidViewModel(app) {
@@ -103,6 +112,12 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<Message?>(null)
     var dialog by mutableStateOf<Dialog?>(null)
     var cutout by mutableStateOf<CutoutState?>(null); private set
+
+    /** Other projects on the sheet, for this session only. */
+    var sheet by mutableStateOf(listOf<SheetItem>()); private set
+    /** A sheet for the activity to hand to Android's print screen. */
+    var toPrint by mutableStateOf<PrintJob?>(null)
+    private var latest: Job? = null
 
     private val out = File(app.cacheDir, "out")
     private val autosaveFile = File(app.filesDir, "autosave.json")
@@ -139,7 +154,7 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
         } finally {
             busy = null
         }
-    }
+    }.also { latest = it }
 
     // ---------------------------------------------------------------- edits and undo
 
@@ -183,10 +198,15 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
         projectName = name
         projectUri = uri
         saved = savedDoc
-        val used = s.doc.allLayers.map { it.image }.toSet()
-        pictures.keys.retainAll(used)
-        store.retain(used)
+        tidyPictures()
         autosave()
+    }
+
+    /** Forget the pictures that neither the design nor the rest of the sheet uses. Only when there's no history to undo. */
+    private fun tidyPictures() {
+        val used = doc.allLayers.map { it.image }.toSet()
+        pictures.keys.retainAll(used)
+        store.retain(used + sheet.flatMap { it.doc.allLayers }.map { it.image })
     }
 
     // ---------------------------------------------------------------- layers
@@ -293,6 +313,51 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Pictures or a link sent from another app's Share menu. They wait until the last design is back. */
+    fun receive(uris: List<Uri>, text: String?) {
+        // Only what another app offers through a provider: never a path into this app's own files.
+        val pictures = uris.filter { it.scheme == "content" }
+        val link = text?.let { Regex("https?://\\S+").find(it)?.value }
+        if (pictures.isEmpty() && link == null) return say("There's no picture or link in what was shared.", error = true)
+        viewModelScope.launch {
+            latest?.join()
+            if (cutout != null) return@launch say("Finish or cancel the cut-out first, then share it again.", error = true)
+            if (pictures.isNotEmpty()) addPictures(pictures) else addLink(link!!)
+        }
+    }
+
+    /** Add [spec] as a text layer, or make it the selected text layer's new wording and look. */
+    fun putText(spec: TextSpec, edit: Boolean) {
+        val p = now.active
+        val old = now.layer?.takeIf { edit && it.text != null }
+        val i = now.index
+        if (edit && old == null) return
+        work(if (edit) "Changing the text…" else "Adding the text…", "Couldn't draw the text") {
+            val (img, made) = withContext(Dispatchers.Default) {
+                val (bmp, made) = drawText(spec) ?: throw IOException("there's nothing to see in it")
+                val f = store.incoming()
+                f.outputStream().buffered().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bmp.recycle()
+                store.add(f, spec.name) to made
+            }
+            if (old == null) {
+                addLayer(img, p)
+                val box = doc.pieceArea(p)
+                updateSelected { it.copy(placement = stickerPlacement(img.width, img.height, box, if (p == Piece.Panel) 0.7 else 0.5), text = made) }
+            } else {
+                loadPicture(img)
+                val was = old.text!!
+                updateLayer(i) { l ->
+                    if (l.image != old.image) return@updateLayer l
+                    // Its middle stays put and its letters keep their size.
+                    val k = if (was.px > 0) was.px / made.px else 1.0
+                    l.copy(name = if (l.name == was.name) made.name else l.name, image = img.id, placement = l.placement.copy(scale = l.placement.scale * k), text = made)
+                }
+            }
+            commit()
+        }
+    }
+
     fun addLink(link: String) {
         val p = now.active
         work("Downloading the picture…", "Couldn't add that link") {
@@ -319,6 +384,24 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
             n.withLayers(Piece.Panel, listOf(again) + n.layers(Piece.Panel).drop(1))
         }
         commit()
+    }
+
+    fun saveFit(name: String) {
+        val n = name.trim().take(60)
+        if (n.isEmpty()) return
+        updatePrefs(prefs.copy(fits = (prefs.fits.filter { it.name != n } + Fit.of(n, doc)).sortedBy { it.name.lowercase() }))
+        say("Saved the fit “$n”.")
+    }
+
+    fun useFit(f: Fit) {
+        changeShape(f::use)
+        message = Message("Using the fit “${f.name}”.", actionLabel = "Undo", action = ::undo)
+    }
+
+    fun deleteFit(f: Fit) {
+        val before = prefs.fits
+        updatePrefs(prefs.copy(fits = before - f))
+        message = Message("Deleted the fit “${f.name}”.", actionLabel = "Undo", action = { updatePrefs(prefs.copy(fits = before)) })
     }
 
     val geometryEdited get() = doc.geometry.editedFrom(presetNamed(now.preset) ?: PRESETS[0])
@@ -385,19 +468,51 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
 
     private fun extras() = Extras(now.preset, now.selected, now.active, prefs.look, prefs.wheelColor, prefs.print, prefs.pngDpi, prefs.svgArt)
 
-    fun export(kind: ExportKind) {
-        if ((kind == ExportKind.Pdf || kind == ExportKind.Png) && !doc.hasContent) {
+    /** Set the printer's correction from what the 50 mm bar on its last sheet measured. */
+    fun measuredBar(mm: Double) {
+        // The sheet measured already had the present correction in it.
+        val bar = prefs.barMm * mm / BAR_MM
+        if (bar !in 45.0..55.0) return say("That's too far from 50 mm to be the printer. Check that \"Fit to page\" is off and print the sheet again.", error = true)
+        updatePrefs(prefs.copy(barMm = bar))
+    }
+
+    /** Every design on the sheet, this one first. */
+    val designs get() = listOf(SheetDesign(doc, prefs.print.copies)) + sheet.map { SheetDesign(it.doc, it.copies) }
+
+    fun addToSheet(uri: Uri) = work("Opening…", "Couldn't add that project") {
+        val name = displayName(app, uri) ?: "Project"
+        val loaded = withContext(Dispatchers.IO) {
+            (app.contentResolver.openInputStream(uri) ?: throw IOException("the file can't be read")).use { loadProject(it, store) }
+        }
+        sheet = sheet + SheetItem(name.substringBeforeLast('.'), loaded.doc, 1)
+        if (loaded.missing.isNotEmpty()) say("$name has pictures that can't be found: they won't be printed.", error = true)
+    }
+
+    fun sheetCopies(i: Int, n: Int) { sheet = sheet.mapIndexed { j, s -> if (j == i) s.copy(copies = n.coerceIn(1, 12)) else s } }
+    fun offSheet(i: Int) { sheet = sheet.filterIndexed { j, _ -> j != i } }
+
+    fun export(kind: ExportKind, evenBlurry: Boolean = false) {
+        val art = kind == ExportKind.Pdf || kind == ExportKind.Png || kind == ExportKind.Print
+        if (art && !doc.hasContent) {
             return say("Nothing to print yet: add a picture or choose a solid background first.", error = true)
         }
+        if (!evenBlurry && (art || kind == ExportKind.Svg && prefs.svgArt)) {
+            // Say so before ink is spent on it.
+            val others = if (kind == ExportKind.Pdf || kind == ExportKind.Print) sheet.flatMap { s -> s.doc.blurry.map { "${it.first} (${s.name})" to it.second } } else emptyList()
+            val items = doc.blurry + others
+            if (items.isNotEmpty()) { dialog = Dialog.Blurry(items) { export(kind, evenBlurry = true) }; return }
+        }
         val d = doc
-        val po = prefs.print
+        val po = prefs.sheet
+        val all = if (kind == ExportKind.Fit) designs.take(1) else designs // the fit test is about this design's cut lines
         val dpi = prefs.pngDpi
         val (suffix, mime) = when (kind) {
             ExportKind.Fit -> "-fit-test.pdf" to "application/pdf"
-            ExportKind.Pdf -> "-print.pdf" to "application/pdf"
+            ExportKind.Pdf, ExportKind.Print -> "-print.pdf" to "application/pdf"
             ExportKind.Png -> "-${dpi}dpi.png" to "image/png"
             ExportKind.Svg -> "-cut.svg" to "image/svg+xml"
         }
+        if (kind == ExportKind.Print) { print(all, po); return }
         val file = File(out, baseName() + suffix)
         work(if (kind == ExportKind.Fit) "Making the fit test…" else "Exporting…", "Export failed") {
             val text = withContext(Dispatchers.Default) {
@@ -408,8 +523,8 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
                             .let { (w, h) -> "$w × $h px at $dpi DPI" }
                         ExportKind.Svg -> "".also { exportSvg(d, store, prefs.svgArt && d.hasContent, po.mirror, po.guideColor, 300.0, File(out, "art.tmp"), o) }
                         else -> {
-                            val n = exportPdf(d, store, po, kind == ExportKind.Pdf, o)
-                            (if (n == 1) "1 copy" else "$n copies") + if (n < po.copies) ", only $n fit on ${po.paper}" else ""
+                            val n = exportSheet(all, store, po, kind == ExportKind.Pdf, o)
+                            (if (n == 1) "1 copy" else "$n copies") + if (n < all.sumOf { it.copies }) ", only $n fit on ${po.paper}" else ""
                         }
                     }
                 }
@@ -417,6 +532,18 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
             }
             message = Message(text, actionLabel = "Share", action = { share(file, mime) })
         }
+    }
+
+    /** Make the sheet and open Android's print screen with it. */
+    private fun print(all: List<SheetDesign>, po: PrintOptions) = work("Preparing the sheet…", "Couldn't print") {
+        val name = "${baseName()}-print"
+        val file = withContext(Dispatchers.Default) {
+            val dir = File(out, "printing").apply { mkdirs() }
+            // Each has its own file, which goes once the printer has it. Tidy up after any that never got there.
+            dir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 24 * 3600_000L }?.forEach { it.delete() }
+            File.createTempFile("sheet", ".pdf", dir).also { f -> f.outputStream().buffered().use { exportSheet(all, store, po, true, it) } }
+        }
+        toPrint = PrintJob(file, name, po.paper)
     }
 
     private fun share(file: File, mime: String) {

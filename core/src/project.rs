@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 use crate::doc::{Document, Layer, Placement, Stacks, PIECES};
 use crate::geometry::{FitOptions, Geometry};
-use crate::images::ImageStore;
+use crate::images::{ImageStore, StoredImage};
 
 pub const APP_NAME: &str = "Shellcraft";
 pub const VERSION: u32 = 5;
@@ -38,9 +38,21 @@ fn stem(p: &str) -> String {
     Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Layer".into())
 }
 
-/// Read a project. `dir` is the project's folder (for relative picture paths); `read` reads a file
-/// from disk (None on Android, where old projects' paths mean nothing).
+/// Read a project from `bytes`. See [`load_with`].
 pub fn load(bytes: &[u8], dir: Option<&Path>, store: &ImageStore, read: &dyn Fn(&Path) -> Option<Vec<u8>>) -> Result<Loaded> {
+    load_with(bytes, dir, store, read, &|_| None)
+}
+
+/// Read a project. `dir` is the project's folder (for relative picture paths); `read` reads a file
+/// from disk. `kept` gets a picture that's stored beside the project instead of in it (see recovery.rs;
+/// a project file itself is never trusted to name one).
+pub fn load_with(
+    bytes: &[u8],
+    dir: Option<&Path>,
+    store: &ImageStore,
+    read: &dyn Fn(&Path) -> Option<Vec<u8>>,
+    kept: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Loaded> {
     let data: Value = serde_json::from_slice(bytes).context("This isn't an iPod insert project")?;
     let mut geometry: Geometry =
         serde_json::from_value(data.get("geometry").cloned().ok_or_else(|| anyhow!("The project has no geometry"))?)
@@ -61,7 +73,8 @@ pub fn load(bytes: &[u8], dir: Option<&Path>, store: &ImageStore, read: &dyn Fn(
         for (old, it) in images {
             let name = it.get("name").and_then(|v| v.as_str()).unwrap_or("Picture");
             let path = it.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let bytes = it.get("data").and_then(|v| v.as_str()).and_then(|s| b64().decode(s).ok());
+            let bytes = it.get("data").and_then(|v| v.as_str()).and_then(|s| b64().decode(s).ok())
+                .or_else(|| it.get("file").and_then(|v| v.as_str()).and_then(kept));
             match bytes.map(|b| store.add(b, name, path)) {
                 Some(Ok((id, _))) => {
                     ids.insert(old.clone(), id);
@@ -158,6 +171,8 @@ pub fn load(bytes: &[u8], dir: Option<&Path>, store: &ImageStore, read: &dyn Fn(
                     placement,
                     opacity: it.get("opacity").and_then(|v| v.as_f64()).unwrap_or(1.0),
                     visible: it.get("visible").and_then(|v| v.as_bool()).unwrap_or(true),
+                    adjust: Default::default(),
+                    text: None,
                 });
             }
         }
@@ -182,6 +197,17 @@ pub fn load(bytes: &[u8], dir: Option<&Path>, store: &ImageStore, read: &dyn Fn(
 
 /// Write a project (version 5) with every picture it uses embedded once.
 pub fn save(doc: &Document, store: &ImageStore, extras: &Value) -> Result<Vec<u8>> {
+    let data = to_json(doc, store, extras, &mut |img| Ok(("data", b64().encode(img.bytes.as_slice()))))?;
+    Ok(serde_json::to_vec(&Value::Object(data))?)
+}
+
+/// A project as JSON. `picture` says how each picture is kept: a key and its value.
+pub(crate) fn to_json(
+    doc: &Document,
+    store: &ImageStore,
+    extras: &Value,
+    picture: &mut dyn FnMut(&StoredImage) -> Result<(&'static str, String)>,
+) -> Result<Map<String, Value>> {
     let mut used: Vec<&str> = Vec::new();
     let mut seen = HashSet::new();
     for (_, l) in doc.stacks.all() {
@@ -192,7 +218,8 @@ pub fn save(doc: &Document, store: &ImageStore, extras: &Value) -> Result<Vec<u8
     let mut images = Map::new();
     for id in used {
         let img = store.get(id).ok_or_else(|| anyhow!("A picture is missing from memory ({id})"))?;
-        images.insert(id.to_string(), json!({ "name": img.name, "path": img.path, "data": b64().encode(img.bytes.as_slice()) }));
+        let (key, kept) = picture(&img)?;
+        images.insert(id.to_string(), json!({ "name": img.name, "path": img.path, key: kept }));
     }
     let mut data = Map::new();
     data.insert("app".into(), json!(APP_NAME));
@@ -211,5 +238,5 @@ pub fn save(doc: &Document, store: &ImageStore, extras: &Value) -> Result<Vec<u8
     data.insert("fill_background".into(), json!(doc.fill_background));
     data.insert("background".into(), json!(doc.background));
     data.insert("art_opacity".into(), json!(doc.art_opacity));
-    Ok(serde_json::to_vec(&Value::Object(data))?)
+    Ok(data)
 }

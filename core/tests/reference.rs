@@ -1,7 +1,6 @@
-//! Checks the Rust engine against reference output from the original Python app.
-//!   cargo run --release -p shellcraft-core --example parity -- tests/reference target/parity
-//! tests/reference holds shapes.json (cut shapes for 144 option combinations) and three test projects
-//! with the Python app's PNG and SVG exports. The PDFs this writes can be compared by eye.
+//! Checks the engine against reference output from the original Python app, in tests/reference:
+//! shapes.json (cut shapes for 144 option combinations) and three test projects with the Python app's
+//! PNG and SVG exports. Writes its own exports to target/parity, to compare by eye.
 
 use std::path::{Path, PathBuf};
 
@@ -28,12 +27,13 @@ fn close(a: &Value, b: &Value, path: &str, bad: &mut Vec<String>) {
     }
 }
 
-fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    let (refdir, out) = (PathBuf::from(&args[1]), PathBuf::from(&args[2]));
-    std::fs::create_dir_all(&out)?;
+fn reference() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/reference")
+}
 
-    // ---- geometry
+#[test]
+fn shapes_match() -> anyhow::Result<()> {
+    let refdir = reference();
     let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(refdir.join("shapes.json"))?)?;
     let mut bad = Vec::new();
     for (i, c) in cases.iter().enumerate() {
@@ -63,12 +63,16 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
-    println!("geometry: {} cases, {} differences", cases.len(), bad.len());
-    for b in bad.iter().take(15) {
-        println!("  {b}");
-    }
+    assert_eq!(cases.len(), 144);
+    assert!(bad.is_empty(), "{} differences:\n{}", bad.len(), bad[..bad.len().min(15)].join("\n"));
+    Ok(())
+}
 
-    // ---- designs
+#[test]
+fn designs_match() -> anyhow::Result<()> {
+    let refdir = reference();
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/parity");
+    std::fs::create_dir_all(&out)?;
     for name in ["A", "B", "C"] {
         let store = ImageStore::default();
         let proj = refdir.join(format!("{name}.ipodinsert"));
@@ -76,13 +80,9 @@ fn main() -> anyhow::Result<()> {
         let po: PrintOptions = serde_json::from_value(loaded.extras["print"].clone())?;
         let doc = &loaded.doc;
         let mirror = name == "C";
-        let t = std::time::Instant::now();
         let (png, w, h) = raster::export_png(doc, &store, 300.0, Some(Rgba::hex(&po.guide_color)), mirror)?;
-        let png_ms = t.elapsed().as_millis();
         std::fs::write(out.join(format!("{name}_rs.png")), &png)?;
-        let t = std::time::Instant::now();
         let (pdfb, n) = pdf::export_pdf(doc, &store, &po, true)?;
-        let pdf_ms = t.elapsed().as_millis();
         std::fs::write(out.join(format!("{name}_rs.pdf")), &pdfb)?;
         let (fit, _) = pdf::export_pdf(doc, &store, &po, false)?;
         std::fs::write(out.join(format!("{name}_rs_fit.pdf")), &fit)?;
@@ -94,38 +94,25 @@ fn main() -> anyhow::Result<()> {
         // Pixel comparison with the Python PNG.
         let a = image::load_from_memory(&png)?.into_rgba8();
         let b = image::open(refdir.join(format!("{name}_py.png")))?.into_rgba8();
-        let summary = if a.dimensions() != b.dimensions() {
-            format!("size differs: rust {:?} python {:?}", a.dimensions(), b.dimensions())
-        } else {
-            let mut sum = 0u64;
-            let mut over = 0u64;
-            let mut diff = image::RgbaImage::new(w, h);
-            for (x, y, pa) in a.enumerate_pixels() {
-                let pb = b.get_pixel(x, y);
-                // Compare as straight colour over white, so transparent pixels compare as white.
-                let over_white = |p: &image::Rgba<u8>, c: usize| {
-                    let al = p[3] as f64 / 255.0;
-                    p[c] as f64 * al + 255.0 * (1.0 - al)
-                };
-                let d = (0..3).map(|c| (over_white(pa, c) - over_white(pb, c)).abs()).fold(0.0, f64::max) as u64;
-                sum += d;
-                if d > 24 {
-                    over += 1;
-                }
-                let v = (d * 4).min(255) as u8;
-                diff.put_pixel(x, y, image::Rgba([v, v, v, 255]));
-            }
-            diff.save(out.join(format!("{name}_diff.png")))?;
-            let px = (w * h) as f64;
-            format!("mean diff {:.2}/255, {:.2}% of pixels differ by > 24", sum as f64 / px, over as f64 * 100.0 / px)
-        };
-        println!(
-            "design {name}: {} layers, missing {:?}; PNG {w}x{h} in {png_ms} ms: {summary}; PDF {n} copies, {} KB in {pdf_ms} ms; SVG {}",
-            doc.stacks.all().count(),
-            loaded.missing,
-            pdfb.len() / 1024,
-            if svg_same { "identical" } else { "differs" }
-        );
+        assert_eq!(a.dimensions(), b.dimensions(), "{name}: size");
+        let (mut sum, mut over) = (0u64, 0u64);
+        for (x, y, pa) in a.enumerate_pixels() {
+            let pb = b.get_pixel(x, y);
+            // Compare as straight colour over white, so transparent pixels compare as white.
+            let over_white = |p: &image::Rgba<u8>, c: usize| {
+                let al = p[3] as f64 / 255.0;
+                p[c] as f64 * al + 255.0 * (1.0 - al)
+            };
+            let d = (0..3).map(|c| (over_white(pa, c) - over_white(pb, c)).abs()).fold(0.0, f64::max) as u64;
+            sum += d;
+            over += (d > 24) as u64;
+        }
+        let px = (w * h) as f64;
+        let (mean, share) = (sum as f64 / px, over as f64 * 100.0 / px);
+        println!("design {name}: mean difference {mean:.2}/255, {share:.2}% of pixels differ by > 24, {n} copies");
+        assert!(loaded.missing.is_empty(), "{name}: missing {:?}", loaded.missing);
+        assert!(mean < 1.0 && share < 1.0, "{name}: mean difference {mean}, {share}% of pixels differ");
+        assert!(svg_same, "{name}: SVG differs");
     }
     Ok(())
 }

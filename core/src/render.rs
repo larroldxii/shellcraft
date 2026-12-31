@@ -6,7 +6,7 @@
 //! on the iPod's face (the wheel and button stacks at the wheel's centre); pieces printed elsewhere on
 //! the sheet are shifted there from that home spot.
 
-use crate::doc::{Affine, Document, Layer, Rgba};
+use crate::doc::{Adjust, Affine, Document, Layer, Rgba};
 use crate::geometry::{Circle, RRect, Ring, Shapes, MM_PER_INCH};
 
 pub const GUIDE_WIDTH_MM: f64 = 0.1;
@@ -154,7 +154,7 @@ pub trait Surface {
     fn fill(&mut self, path: &Path, color: Rgba);
     fn stroke(&mut self, path: &Path, color: Rgba, width: f64);
     /// Draw the stored picture `id`, `w` x `h` pixels, centred on the origin at 1 unit per pixel.
-    fn image(&mut self, id: &str, w: f64, h: f64, opacity: f64);
+    fn image(&mut self, id: &str, w: f64, h: f64, opacity: f64, adjust: &Adjust);
     /// Draw `draw` at full strength, then composite the result at `opacity`, so a background fill
     /// under the artwork doesn't double up where they overlap. `bounds` covers everything drawn.
     fn group(&mut self, opacity: f64, bounds: RRect, draw: &mut dyn FnMut(&mut dyn Surface));
@@ -169,7 +169,7 @@ fn paint_layer(s: &mut dyn Surface, sizes: &dyn ImageSizes, layer: &Layer) {
     let Some((w, h)) = sizes.size(&layer.image) else { return };
     s.save();
     s.transform(layer.placement.transform());
-    s.image(&layer.image, w as f64, h as f64, layer.opacity);
+    s.image(&layer.image, w as f64, h as f64, layer.opacity, &layer.adjust);
     s.restore();
 }
 
@@ -272,6 +272,43 @@ pub fn sheet_cells(s: &Shapes, bleed: f64, page_w: f64, page_h: f64, copies: u32
             )
         })
         .collect()
+}
+
+/// Face-to-page offsets (mm) for sets of different sizes (their art bounds), or None for those that
+/// don't fit. They go in rows, tallest first, each into the first row with room. Sets of one size land
+/// exactly where [`sheet_cells`] puts them.
+pub fn sheet_pack(boxes: &[RRect], page_w: f64, page_h: f64, marks: bool) -> Vec<Option<(f64, f64)>> {
+    struct Row {
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+    const EPS: f64 = 1e-9;
+    let pad = if marks { MARK_GAP + MARK_LEN } else { 0.5 };
+    let avail_w = page_w - 2.0 * PAGE_MARGIN;
+    let avail_h = page_h - 2.0 * PAGE_MARGIN - HEADER_H - FOOTER_H;
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_by(|&a, &b| boxes[b].h.total_cmp(&boxes[a].h));
+    let mut rows: Vec<Row> = Vec::new();
+    let mut at: Vec<Option<(f64, f64)>> = vec![None; boxes.len()];
+    for i in order {
+        let (w, h) = (boxes[i].w + 2.0 * pad, boxes[i].h + 2.0 * pad);
+        if let Some(r) = rows.iter_mut().find(|r| r.w + CELL_GAP + w <= avail_w + EPS && h <= r.h + EPS) {
+            at[i] = Some((r.w + CELL_GAP, r.y));
+            r.w += CELL_GAP + w;
+            continue;
+        }
+        let y = rows.last().map_or(0.0, |r| r.y + r.h + CELL_GAP);
+        if rows.is_empty() || (y + h <= avail_h + EPS && w <= avail_w + EPS) {
+            at[i] = Some((0.0, y));
+            rows.push(Row { y, w, h });
+        }
+    }
+    let grid_w = rows.iter().map(|r| r.w).fold(0.0, f64::max);
+    let grid_h = rows.last().map_or(0.0, |r| r.y + r.h);
+    let x0 = (page_w - grid_w) / 2.0;
+    let y0 = PAGE_MARGIN + HEADER_H + ((avail_h - grid_h) / 2.0).max(0.0);
+    at.iter().zip(boxes).map(|(p, b)| p.map(|(x, y)| (x0 + x + pad - b.x, y0 + y + pad - b.y))).collect()
 }
 
 pub fn sheet_capacity(s: &Shapes, bleed: f64, paper: &str, marks: bool) -> usize {
