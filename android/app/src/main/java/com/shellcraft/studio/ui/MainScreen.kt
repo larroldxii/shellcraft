@@ -179,6 +179,10 @@ private fun Stage(ed: Editor, view: ViewState, addImages: () -> Unit, modifier: 
             Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Fit the iPod in view", role = Role.Button) { view.fit() }.padding(6.dp), fontSize = 12.sp,
         )
         IconBtn(Icons.minus, "Zoom out", { view.zoomBy(1 / 1.25f) })
+        IconBtn(
+            Icons.move, if (view.moving) "Move the picture again" else "Move the view", { view.moving = !view.moving },
+            if (view.moving) Modifier.background(Ink.blue, RoundedCornerShape(10.dp)) else Modifier,
+        )
     }
     ed.busy?.let {
         Row(
@@ -240,7 +244,7 @@ private fun Side(ed: Editor, addImages: () -> Unit, addProject: () -> Unit, modi
 private val HELP = listOf(
     "Pick your model (iPod classic or iPod Video) in Design, and the insert's shape in Fit.",
     "Add pictures with Add image, or from a web link, or share one here from your gallery or browser. Add words with Add text. Every picture is a layer: reorder, hide, fade or delete it in Layers. The insert, the click wheel and the centre button each have their own layers.",
-    "Position the selected picture: drag to move it, use two fingers to zoom and rotate it. It snaps to the edges and the middle (turn that off in the preview menu). The dark band is bleed: it gets printed, then cut away.",
+    "Position the selected picture: drag to move it, use two fingers to zoom and rotate it. It snaps to the edges and the middle (turn that off in the preview menu). To look around when zoomed in, press the button with four arrows, then drag; press it again to go back to moving pictures. The dark band is bleed: it gets printed, then cut away.",
     "AI Cut-Out: select a photo layer, press AI Cut-Out and tap the object you want, or let the AI find the subject. It's added as a sticker with an optional outline. The AI runs on this phone; nothing is uploaded.",
     "Turn on the click-wheel ring and the centre-button circle in Fit to print them too, then give them pictures on their own tabs.",
     "Print a fit test first (Fit-test PDF) on plain paper and check it in the shell.",
@@ -277,6 +281,16 @@ private fun Dialogs(ed: Editor) {
                     for ((name, dpi) in d.items.take(6)) Text("• $name: ${dpi.roundToInt()} DPI")
                     if (d.items.size > 6) Text("and ${d.items.size - 6} more")
                     Hint("Aim for 300 DPI. Make the picture smaller on the insert, or use a larger version of it.")
+                }
+            },
+        )
+        is Dialog.Broken -> AlertDialog(
+            close, { TextButton({ close(); d.then() }) { Text("Export anyway") } }, dismissButton = { TextButton(close) { Text("Go back") } },
+            title = { Text("Check the cut lines first") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+                    for (p in d.items) Text("• $p")
+                    Hint("Cut like this, the insert may not come out right. Change the sizes in Fit.")
                 }
             },
         )

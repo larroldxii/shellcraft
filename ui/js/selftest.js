@@ -256,6 +256,18 @@ export async function run(dir, api) {
     await wait(300);
     ok(near(S.layout.shapes.outline.x, S.doc.geometry.lower_side + 0.5), 'outline inset');
 
+    // ---- a layout that can't be cut is pointed out before exporting
+    const hole = $('ringHole').value;
+    $('ringHole').value = '37.6'; fire($('ringHole'));
+    await wait(300);
+    const cutting = api.doExport('fit');
+    await wait(100);
+    ok(openDialog() === 'Check the cut lines first', 'bad layout warning', openDialog());
+    press('Go back');
+    await cutting;
+    $('ringHole').value = hole; fire($('ringHole'));
+    await wait(300);
+
     // ---- saved fits
     const saving = api.saveFit();
     $('fitName').value = 'Test fit';
@@ -322,6 +334,7 @@ export async function run(dir, api) {
     const old = await invoke('open_project', { path: `${dir}${sep}A.ipodinsert`, dir: null }).catch((e) => ({ err: String(e) }));
     if (!old.err) await api.applyOpened(old);
     ok(!old.err && S.doc.stacks.panel.length === 2 && S.doc.stacks.wheel.length === 1 && S.doc.stacks.button.length === 1, 'Python v4 project opens', old.err || '');
+    ok(!S.project.path, 'and saving it asks for a new file');
 
     // ---- pictures from web links (needs the internet; the test pictures are in the GitHub repo)
     const RAW = 'https://raw.githubusercontent.com/larroldxii/shellcraft/main/tests/reference';

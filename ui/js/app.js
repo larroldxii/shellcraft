@@ -5,7 +5,7 @@ import {
   S, PIECE_KEYS, PIECE_NAMES, commit, currentIndex, currentLayer, docJson, hasContent, imagesInUse, invoke, isDirty,
   layers, listen, loadImage, loadPrefs, pieceEnabled, printOptions, redo, resetHistory, savePrefs, setOnChange, undo,
 } from './state.js';
-import { Preview, isTyping } from './preview.js';
+import { Preview, isTyping, typesText } from './preview.js';
 import { fitPlacement, layerMatrix, normalizeAngle, pieceArea, printDpi, stickerPlacement } from './geo.js';
 import { LOOKS } from './mock.js';
 import { openCutout } from './cutout.js';
@@ -257,6 +257,7 @@ function syncAll() {
   syncSheet();
   $('pngDpi').value = String(S.prefs.png_dpi);
   $('svgArt').checked = S.prefs.svg_art;
+  $('pngGuides').checked = S.prefs.png_guides;
 
   // view
   $('look').value = S.prefs.look;
@@ -691,11 +692,12 @@ function renameLayer(li) {
 
 // ================================================================ controls
 
-function num(id, fn, { layout = true } = {}) {
+/** A box with one of the shape's sizes. */
+function num(id, fn) {
   const el = $(id);
   el.addEventListener('change', () => {
     const v = parseFloat(el.value);
-    if (Number.isFinite(v)) change(() => fn(v), { layout });
+    if (Number.isFinite(v)) changeShape(() => fn(v));
     else syncAll();
   });
 }
@@ -704,19 +706,29 @@ function check(id, fn, opts = { layout: true }) {
   $(id).addEventListener('change', (e) => change(() => fn(e.target.checked), opts));
 }
 
-/** After a change of shape, re-cover the insert's bottom picture if it was filling the old shape. */
-async function changeShape(fn) {
-  const bottom = S.doc.stacks.panel[0];
-  const img = bottom && S.images.get(bottom.image);
-  let wasFilled = false;
-  if (img) {
-    const was = fitPlacement(img, bottom.placement, pieceArea(S.doc, S.layout.shapes, 'panel'), 'cover');
-    wasFilled = Math.abs(was.scale - bottom.placement.scale) < 1e-6 * was.scale
-      && Math.abs(was.cx - bottom.placement.cx) < 1e-3 && Math.abs(was.cy - bottom.placement.cy) < 1e-3;
-  }
+let shaping = Promise.resolve();
+/** Change the shape or its sizes. A piece's bottom picture that was filling the old shape fills the new one too. */
+function changeShape(fn) {
+  // One at a time: each needs the shapes the one before it made.
+  const run = shaping.then(() => reshape(fn));
+  shaping = run.catch(() => {});
+  return run;
+}
+
+async function reshape(fn) {
+  const filled = PIECE_KEYS.filter((key) => {
+    const bottom = S.doc.stacks[key][0], img = bottom && S.images.get(bottom.image);
+    if (!img) return false;
+    const pl = bottom.placement, was = fitPlacement(img, pl, pieceArea(S.doc, S.layout.shapes, key), 'cover');
+    return Math.abs(was.scale - pl.scale) < 1e-6 * was.scale && Math.abs(was.cx - pl.cx) < 1e-3 && Math.abs(was.cy - pl.cy) < 1e-3;
+  });
   fn();
   await refreshLayout();
-  if (wasFilled) bottom.placement = fitPlacement(img, bottom.placement, pieceArea(S.doc, S.layout.shapes, 'panel'), 'cover');
+  for (const key of filled) {
+    const bottom = S.doc.stacks[key][0], box = pieceArea(S.doc, S.layout.shapes, key);
+    // A size that leaves nothing to fill (half typed, or a mistake) leaves the picture as it was.
+    if (bottom && box.w > 0 && box.h > 0) bottom.placement = fitPlacement(S.images.get(bottom.image), bottom.placement, box, 'cover');
+  }
   syncAll();
   preview.request();
   commit();
@@ -886,7 +898,7 @@ function bindControls() {
   num('buttonD', (v) => { g().button_piece_d = v; });
   $('geoFields').addEventListener('change', (e) => {
     const name = e.target.dataset.geo, v = parseFloat(e.target.value);
-    if (name && Number.isFinite(v)) change(() => { S.doc.geometry[name] = v; }, { layout: true });
+    if (name && Number.isFinite(v)) changeShape(() => { S.doc.geometry[name] = v; });
   });
   $('geoReset').onclick = () => changeShape(() => { S.doc.geometry = clone(presetByName(S.preset)); });
 
@@ -913,6 +925,7 @@ function bindControls() {
   $('sheetAdd').onclick = () => addToSheet();
   $('pngDpi').addEventListener('change', (e) => { S.prefs.png_dpi = +e.target.value; savePrefs(); });
   $('svgArt').addEventListener('change', (e) => { S.prefs.svg_art = e.target.checked; savePrefs(); });
+  $('pngGuides').addEventListener('change', (e) => { S.prefs.png_guides = e.target.checked; savePrefs(); });
   $('exFit').onclick = () => doExport('fit');
   $('exPdf').onclick = () => doExport('pdf');
   $('exPng').onclick = () => doExport('png');
@@ -921,6 +934,18 @@ function bindControls() {
   document.addEventListener('keydown', onKey);
   document.addEventListener('paste', onPaste);
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.menu-wrap')) closeMenus(); });
+  // Dropped beside the preview (which handles its own): add it to the piece being edited. Left alone, the
+  // browser would open the file instead.
+  const textDrop = (e) => typesText(e) && !e.dataTransfer?.types.includes('Files');
+  window.addEventListener('dragover', (e) => { if (!textDrop(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => {
+    if (e.defaultPrevented || textDrop(e)) return;
+    e.preventDefault();
+    if (!$('modal').classList.contains('hidden') || !$('cutout').classList.contains('hidden') || !e.dataTransfer) return;
+    const files = [...e.dataTransfer.files];
+    if (files.length) dropFiles(files, S.active, null);
+    else dropLink(e.dataTransfer, S.active, null);
+  });
 }
 
 // ================================================================ saved fits
@@ -1022,7 +1047,10 @@ function onKey(e) {
     if (e.key === 'Escape') $('modal').dispatchEvent(new CustomEvent('cancel'));
     return;
   }
-  if (!$('cutout').classList.contains('hidden')) return; // the cut-out window handles its own keys
+  if (!$('cutout').classList.contains('hidden')) {
+    if (e.key === 'Escape') $('coCancel').click();
+    return;
+  }
   if (ctrl && k === 'k') { e.preventDefault(); return cutOut(); }
   if (ctrl && k === 't') { e.preventDefault(); return addText(); }
   if (ctrl && k === 'l') { e.preventDefault(); return askLink(); }
@@ -1030,20 +1058,21 @@ function onKey(e) {
   if (ctrl && k === 'o') { e.preventDefault(); return e.shiftKey ? cmdOpen() : $('fileImages').click(); }
   if (ctrl && k === 'p') { e.preventDefault(); return doExport('pdf'); }
   if (ctrl && k === 'e') { e.preventDefault(); return doExport('png'); }
-  if (isTyping(e)) return;
+  if (typesText(e)) return;
   if (ctrl && k === 'z') { e.preventDefault(); return doUndo(e.shiftKey); }
   if (ctrl && k === 'y') { e.preventDefault(); return doUndo(true); }
   if (ctrl && k === 'j') { e.preventDefault(); return duplicateLayer(); }
   if (ctrl && e.key === ']') { e.preventDefault(); return moveLayer(1); }
   if (ctrl && e.key === '[') { e.preventDefault(); return moveLayer(-1); }
   if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return deleteLayer(); }
+  if (isTyping(e)) return; // the rest mean something to a slider or a menu
   if (e.key === '+' || e.key === '=') return preview.zoomBy(1.25);
   if (e.key === '-') return preview.zoomBy(0.8);
   if (e.key === '0') return preview.fitView();
   const step = e.shiftKey ? 1 : 0.1;
   const moves = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
   const l = currentLayer();
-  if (l && moves[e.key]) {
+  if (l?.visible && moves[e.key]) {
     e.preventDefault();
     l.placement.cx += moves[e.key][0];
     l.placement.cy += moves[e.key][1];
@@ -1081,16 +1110,29 @@ async function okToPrintBlurry(wholeSheet) {
     [['cancel', 'Go back'], ['go', 'Export anyway', 'primary']])) === 'go';
 }
 
+/** Say so before a layout that can't be cut properly is exported. Resolves true to go ahead. */
+async function okToCut(wholeSheet) {
+  const found = [...(S.layout?.problems || [])];
+  for (const o of wholeSheet ? S.sheet : []) {
+    const L = await invoke('layout', { geometry: o.doc.geometry, options: o.doc.options, paper: S.prefs.print.paper, cropMarks: S.prefs.print.crop_marks });
+    found.push(...L.problems.map((p) => `${o.name}: ${p}`));
+  }
+  if (!found.length) return true;
+  return (await ask('Check the cut lines first', `<ul>${found.map((p) => `<li>${esc(p)}</li>`).join('')}</ul><p>Cut like this, the insert may not come out right. Change the sizes under <b>Fit</b>.</p>`,
+    [['cancel', 'Go back'], ['go', 'Export anyway', 'primary']])) === 'go';
+}
+
 async function doExport(kind) {
   if (kind !== 'fit' && kind !== 'svg' && !hasContent()) {
     return toast('Nothing to print yet: add a picture or choose a solid background first.', { error: true });
   }
   const art = kind === 'pdf' || kind === 'png' || (kind === 'svg' && S.prefs.svg_art);
+  if (!(await okToCut(kind === 'pdf'))) return;
   if (art && !(await okToPrintBlurry(kind === 'pdf'))) return;
   busy(true, kind === 'fit' ? 'Making the fit test…' : 'Exporting…');
   try {
     const r = await invoke('export', {
-      kind, doc: S.doc, print: printOptions(), others: S.sheet, pngDpi: S.prefs.png_dpi, svgArt: S.prefs.svg_art, base: baseName(), dir: S.prefs.dir || null,
+      kind, doc: S.doc, print: printOptions(), others: S.sheet, pngDpi: S.prefs.png_dpi, svgArt: S.prefs.svg_art, pngGuides: S.prefs.png_guides, base: baseName(), dir: S.prefs.dir || null,
       to: S.testOut || null,
     });
     if (r) delivered(r);
@@ -1236,14 +1278,14 @@ async function applyOpened(o) {
     const want = ex.selected && typeof ex.selected === 'object' && k in ex.selected ? ex.selected[k] : n - 1;
     S.selected[k] = Math.min(Number(want), n - 1);
   }
-  if (ex.print) S.prefs.print = { ...S.prefs.print, ...ex.print };
-  delete S.prefs.print.bar_mm;
-  if (ex.png_dpi) S.prefs.png_dpi = ex.png_dpi;
-  if (typeof ex.svg_art === 'boolean') S.prefs.svg_art = ex.svg_art;
+  // The paper, copies and other print settings in the file stay there: this computer keeps its own.
   if (ex.preview?.look in LOOKS) S.prefs.look = ex.preview.look;
   if (ex.preview?.wheel_color === 'white' || ex.preview?.wheel_color === 'black') S.prefs.wheel_color = ex.preview.wheel_color;
   savePrefs();
-  S.project = { path: o.path, name: o.name };
+  // Saving an old Python project over itself, or one with pictures missing, would lose what's only in that file:
+  // Save asks for a new one.
+  const whole = !o.missing.length && /\.shellcraft$/i.test(o.path);
+  S.project = { path: whole ? o.path : '', name: o.name };
   if (o.path) { S.prefs.dir = dirOf(o.path); savePrefs(); addRecent(o.path, o.name); }
   S.saved = docJson();
   resetHistory();

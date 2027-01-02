@@ -157,7 +157,7 @@ fun <T> Segments(options: List<Pair<T, String>>, value: T, modifier: Modifier = 
 
 /**
  * A number with its unit. What's typed takes effect as it's typed ([change]) if it's in [range]; leaving the
- * field is one undo step ([done]) and shows the value really in use.
+ * field is one undo step ([done]) and shows the value really in use. Past a limit, the limit is used and shown.
  */
 @Composable
 fun NumberBox(
@@ -171,14 +171,21 @@ fun NumberBox(
     LaunchedEffect(value, focused) { if (!focused || value == null || !(abs(value - sent) < 1e-6)) text = show(value) }
     val focus = LocalFocusManager.current
     val active = enabled && value != null
+    val typed = text.replace(',', '.').toDoubleOrNull()
+    val limit = if (!focused || typed == null || typed in range) "" else if (typed > range.endInclusive) "max ${fmtNum(range.endInclusive)}" else "min ${fmtNum(range.start)}"
+    fun use(v: Double) { sent = v; change(v) }
     BasicTextField(
         text,
         {
             text = it.filter { c -> c.isDigit() || c in "-.," }.take(9)
-            text.replace(',', '.').toDoubleOrNull()?.takeIf { v -> v in range }?.let { v -> sent = v; change(v) }
+            // More digits can't bring a number back from past the limit, but 4 may be the start of 40.
+            text.replace(',', '.').toDoubleOrNull()?.let { v -> if (v in range || v > range.endInclusive || v < 0) use(v.coerceIn(range)) }
         },
         modifier.semantics { contentDescription = label }.onFocusChanged {
-            if (focused && !it.isFocused) done()
+            if (focused && !it.isFocused) {
+                if (typed != null && typed !in range) use(typed.coerceIn(range))
+                done()
+            }
             focused = it.isFocused
             if (it.isFocused) sent = value ?: Double.NaN
         },
@@ -190,11 +197,12 @@ fun NumberBox(
         cursorBrush = SolidColor(Ink.select),
         decorationBox = { field ->
             Row(
-                Modifier.heightIn(min = 42.dp).background(Ink.bg, shape).border(1.dp, if (focused) Ink.blue else Ink.line2, shape).padding(horizontal = 10.dp),
+                Modifier.heightIn(min = 42.dp).background(Ink.bg, shape).border(1.dp, if (limit.isNotEmpty()) Ink.red else if (focused) Ink.blue else Ink.line2, shape).padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f)) { field() }
-                if (unit.isNotEmpty()) Text(unit, color = Ink.text3, fontSize = 12.sp)
+                if (limit.isNotEmpty()) Text(limit, color = Ink.red, fontSize = 12.sp, maxLines = 1)
+                else if (unit.isNotEmpty()) Text(unit, color = Ink.text3, fontSize = 12.sp)
             }
         },
     )

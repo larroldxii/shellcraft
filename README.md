@@ -32,7 +32,7 @@ The Windows app is written in Rust with [Tauri](https://tauri.app): the cut geom
      - **Panel fits → Inside the metal frame** (the default) keeps the panel inside the opening of the metal mid-frame that holds the LCD and logic board. Defaults: 3.9 mm in from each side and a bottom edge at 100.6 mm (54.0 × 45.1 mm), adjustable with **Frame side margin** and **Frame bottom edge**. These come from the same photo, so check them with a fit test.
      - **Full shell width** fills the whole inside of the clear shell instead (59.8 mm wide).
      - If your insert sits behind the click-wheel assembly, turn off **Cut a hole for the click wheel**.
-2. **Add pictures** with **Add image…**, from the web with **Link…**, or (on Windows) by dropping them on the preview. On Android you can also **Share** a picture or a link to Shellcraft from your gallery, browser or another app. Each picture is a **layer**. See [Pictures from the web](#pictures-from-the-web).
+2. **Add pictures** with **Add image…**, from the web with **Link…**, or (on Windows) by dropping them on the preview (or beside it, for the piece being edited). On Android you can also **Share** a picture or a link to Shellcraft from your gallery, browser or another app. Each picture is a **layer**. See [Pictures from the web](#pictures-from-the-web).
    - The insert, the click wheel and the centre button each have their **own layers**. Switch with the **Insert / Click wheel / Centre button** buttons above the list, or click that piece in the preview.
    - A piece's first picture fills it; later ones come in at sticker size.
    - Reorder with ▲/▼, show or hide with the eye, rename by double-clicking (on Android: the pencil button), and use **Duplicate** or **Delete**. **Undo** (Ctrl+Z) takes back anything, deleting included.
@@ -43,13 +43,15 @@ The Windows app is written in Rust with [Tauri](https://tauri.app): the cut geom
    - Android: drag with one finger to move; use two fingers to zoom and rotate.
    - A dragged picture **snaps** to the middle, the cut lines, the bleed, the screen and the click wheel. Hold Alt to move it freely (Windows), or turn snapping off in the preview's menu.
    - The *Position* box has exact width, rotation and offset fields.
-   - Zoom the preview itself with the − / + buttons (or Alt+scroll), and pan with the middle mouse button or Space+drag.
+   - Zoom the preview itself with the − / + buttons (or Alt+scroll), and pan with the middle mouse button or Space+drag. On Android, press the button with four arrows to move the view instead of the picture, and press it again to go back.
+   - A picture that fills its piece keeps filling it when you change the bleed, the panel's edges or other sizes.
    - The dark band around the edges is the **bleed**: it gets printed, then cut away.
    - The *Layers* box shows the print resolution. Aim for 300 DPI or more. Exporting with a picture below 150 DPI asks first, because it will look blurry.
 4. **Print a fit test first** (**Fit-test PDF**) on plain paper, then cut it out and lay it in the shell.
    - Too tight → raise **Outline inset**.
    - Screen edge covered → raise **Screen cutout grow**.
    - Paper touching the wheel → raise **Wheel cutout grow**.
+   - If the cut lines run into each other or past the edge, every export says so first.
    - Once it fits, press **Save this fit…** under *Saved fits*, and use it again in your next design.
 5. **Export the print PDF** and print it at **100% / Actual size** (not "Fit to page"). The 50 mm bar on the sheet must measure exactly 50 mm. If it doesn't, open **Printer correction** on the *Print* tab and type what it measures: later sheets are scaled to make up for it. The correction is kept on this device, not in projects.
 6. **Cut on the magenta lines.** A hobby knife and a steel ruler work for the outline and screen. For the wheel hole, a compass or circle cutter works best: put the point on the small cross at the wheel's centre.
@@ -100,9 +102,9 @@ Each piece prints only its own layers, so nothing on the insert spills onto the 
 
 ### Projects
 
-*Save* writes a `.shellcraft` project with every layer, the options and any geometry edits. Each picture (AI cut-outs included) is stored inside the project once, so a project keeps working after the photos are moved, and opens on a phone too. `.ipodinsert` projects from the earlier Python version (iPod Insert Designer) open as well; on Windows their pictures are found by their saved path or next to the project. A phone can't look there, so open an old project on Windows and save it as `.shellcraft` to take it along with its pictures.
+*Save* writes a `.shellcraft` project with every layer, the options and any geometry edits. Each picture (AI cut-outs included) is stored inside the project once, so a project keeps working after the photos are moved, and opens on a phone too. `.ipodinsert` projects from the earlier Python version (iPod Insert Designer) open as well; on Windows their pictures are found by their saved path or next to the project, and **Save** makes a new `.shellcraft` file instead of replacing the old one. A phone can't look there, so open an old project on Windows and save it as `.shellcraft` to take it along with its pictures.
 
-The app remembers your print settings, preview look and last folder between launches, and asks before closing with unsaved changes. On Windows, recent projects are in the **⋯** menu and on the empty start screen, and a copy of the unsaved design is kept while you work: if the app or the computer crashes, Shellcraft offers to bring it back the next time it starts. On Android there's nothing to ask: the design is kept as you left it, saved or not, until you open or start another one.
+The app remembers your print settings, preview look and last folder between launches (opening a project doesn't change the print settings), and asks before closing with unsaved changes. On Windows, recent projects are in the **⋯** menu and on the empty start screen, and a copy of the unsaved design is kept while you work: if the app or the computer crashes, Shellcraft offers to bring it back the next time it starts. On Android there's nothing to ask: the design is kept as you left it, saved or not, until you open or start another one.
 
 ### Exports
 
@@ -110,7 +112,7 @@ The app remembers your print settings, preview look and last folder between laun
 |---|---|---|
 | Print PDF | 1:1 sheet (Letter or A4) with up to 12 copies of each design, cut lines, optional crop marks and a calibration ruler | Home printer + knife |
 | Fit-Test PDF | Cut lines only, no artwork | Checking the fit before spending ink |
-| PNG | Artwork plus bleed at 300/600/1200 DPI with DPI metadata, transparent outside the insert and inside the holes | Cutting machines, print shops, other editors |
+| PNG | Artwork plus bleed at 300/600/1200 DPI with DPI metadata, transparent outside the insert and inside the holes. The cut lines can be drawn on it too | Cutting machines, print shops, other editors |
 | SVG cut file | Cut paths in real millimetres (outline, screen, wheel hole, wheel ring, centre button), with an optional artwork layer | Cricut, Silhouette, laser cutters, Inkscape or Illustrator |
 
 The PNG and SVG share the same canvas: outline plus bleed, with the origin at its top-left. They line up if you import both at the same position.

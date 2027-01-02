@@ -65,6 +65,7 @@ object Icons {
     val redo by icon("redo", "m15 14 5-5-5-5", "M20 9H9.5a5.5 5.5 0 0 0 0 11H13")
     val more by icon("more", circle(12f, 5f, 1.2f), circle(12f, 12f, 1.2f), circle(12f, 19f, 1.2f))
     val plus by icon("plus", "M12 5v14M5 12h14")
+    val move by icon("move", "M12 3v18M3 12h18", "m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3")
     val minus by icon("minus", "M5 12h14")
     val eye by icon("eye", "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z", circle(12f, 12f, 3f))
     val eyeOff by icon(

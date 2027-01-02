@@ -164,7 +164,7 @@ class ScreenTest {
         shoot("fit")
         rule.onNodeWithText("Show measurements").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Bleed").performScrollTo().performTextReplacement("9")
-        assertTrue("out of range is not used", ed.doc.options.bleed <= 5)
+        assertEquals("the limit, not what was there before", 5.0, ed.doc.options.bleed, 0.0)
         rule.runOnUiThread { ed.updatePrefs(ed.prefs.copy(tab = 2)) }
         shoot("print")
         rule.onNodeWithContentDescription("More").performClick()
@@ -285,6 +285,81 @@ class ScreenTest {
         rule.onNodeWithText("Use").performScrollTo().performClick()
         assertEquals(0.4, ed.doc.options.outlineInset, 0.0)
         shoot("fits")
+    }
+
+    @Test fun fillingPicturesFollowTheShape() {
+        settle()
+        rule.runOnUiThread { ed.addPictures(listOf(uriOf(File(REF, "photo.jpg")))) }
+        settle()
+        val photo = ed.store[ed.now.layer!!.image]!!
+        fun fills() = ed.doc.layers(Piece.Panel)[0].placement.let { assertEquals(fitPlacement(photo.width, photo.height, it, ed.doc.pieceArea(Piece.Panel), cover = true), it) }
+        val before = ed.doc
+        rule.runOnUiThread { ed.updatePrefs(ed.prefs.copy(tab = 1)) }
+        rule.onNodeWithContentDescription("Bleed").performScrollTo().performTextReplacement("3")
+        fills()
+        rule.onNodeWithContentDescription("Bleed").performImeAction()
+        rule.onNodeWithContentDescription("Undo").performClick()
+        assertEquals("one undo step", before, ed.doc)
+        // Typing passes through sizes that leave no panel at all.
+        rule.runOnUiThread { ed.changeShape { it.copy(options = it.options.copy(coverage = Coverage.Lower)) } }
+        rule.onNodeWithContentDescription("Frame bottom edge").performScrollTo().performTextReplacement("9")
+        rule.onNodeWithContentDescription("Frame bottom edge").performTextReplacement("98")
+        rule.onNodeWithContentDescription("Frame bottom edge").performImeAction()
+        assertEquals(98.0, ed.doc.geometry.lowerBottom, 0.0)
+        fills()
+        // One that was placed by hand stays where it was put.
+        rule.runOnUiThread { ed.place { it.copy(cx = it.cx + 3) }; ed.commit() }
+        val placed = ed.now.layer!!.placement
+        rule.onNodeWithContentDescription("Bleed").performScrollTo().performTextReplacement("2")
+        assertEquals(placed, ed.now.layer!!.placement)
+    }
+
+    @Test fun badLayoutsAndLimits() {
+        open("A")
+        rule.runOnUiThread { ed.message = null; ed.change { it.copy(options = it.options.copy(outlineInset = 4.9, coverage = Coverage.Full)) } }
+        rule.runOnUiThread { ed.export(ExportKind.Fit) }
+        assertTrue(ed.dialog is Dialog.Broken)
+        rule.onNodeWithText("Go back").performClick()
+        assertEquals("nothing was exported", null, ed.message)
+        rule.runOnUiThread { ed.updatePrefs(ed.prefs.copy(tab = 2)) }
+        rule.onNodeWithContentDescription("Copies").performScrollTo().performTextReplacement("20")
+        assertEquals(12, ed.prefs.print.copies)
+        rule.onNodeWithText("max 12").assertIsDisplayed()
+        shoot("limit")
+        rule.onNodeWithContentDescription("Copies").performTextReplacement("0")
+        rule.onNodeWithContentDescription("Copies").performImeAction()
+        assertEquals(1, ed.prefs.print.copies)
+        // Opening a project leaves this phone's print settings alone.
+        rule.runOnUiThread { ed.updatePrefs(ed.prefs.copy(print = ed.prefs.print.copy(paper = Paper.A4, copies = 3, mirror = true))) }
+        val mine = ed.prefs.print
+        open("B")
+        assertEquals(mine, ed.prefs.print)
+    }
+
+    @Test fun lookingAround() {
+        settle()
+        rule.runOnUiThread { ed.addPictures(listOf(uriOf(File(REF, "photo.jpg")))) }
+        settle()
+        val stage = rule.onNodeWithContentDescription("Preview of the insert")
+        fun drag() = stage.performTouchInput { swipe(center, center + androidx.compose.ui.geometry.Offset(0f, 150f), 200) }
+        fun screen() = rule.activity.window.decorView.let { v -> Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { b -> rule.runOnUiThread { v.draw(Canvas(b)) } } }
+        val start = ed.now.layer!!.placement
+        rule.onNodeWithContentDescription("Zoom in").performClick()
+        rule.onNodeWithContentDescription("Move the view").performClick()
+        rule.waitForIdle()
+        val still = screen()
+        drag()
+        rule.waitForIdle()
+        assertEquals(start, ed.now.layer!!.placement)
+        assertFalse("the view moved", still.sameAs(screen()))
+        shoot("moving")
+        rule.onNodeWithContentDescription("Move the picture again").performClick()
+        rule.runOnUiThread { ed.toggleVisible(0) }
+        drag()
+        assertEquals("a hidden picture stays put", start, ed.now.layer!!.placement)
+        rule.runOnUiThread { ed.toggleVisible(0) }
+        drag()
+        assertTrue(ed.now.layer!!.placement != start)
     }
 
     @Test fun pinching() {

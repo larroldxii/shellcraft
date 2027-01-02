@@ -32,7 +32,7 @@ export const S = {
 
 const PREF_KEY = 'shellcraft-prefs-v1';
 const PREF_DEFAULTS = {
-  print: null, png_dpi: 600, svg_art: true,
+  print: null, png_dpi: 600, svg_art: true, png_guides: false,
   look: 'clear', wheel_color: 'white',
   show_parts: true, show_bleed: true, show_guides: true, show_face: true,
   dir: '', preset: '', tab: 'design', snap: true,

@@ -6,6 +6,9 @@
 // Touch: one finger moves the selected picture, two fingers move, zoom and rotate it together.
 
 import { S, adjustedBitmap, currentLayer, layers } from './state.js';
+
+/** The selected layer, if it can be seen: a hidden one isn't moved by hand. */
+const shownLayer = () => { const l = currentLayer(); return l?.visible ? l : null; };
 import {
   bleedBandPath, circlePath, cutLinesPath, insertPath, layerMatrix, normalizeAngle, offsetC, offsetRR, offsetRing,
   halfExtent, ringPath, rrPath, snapLines, snapTo,
@@ -149,7 +152,7 @@ export class Preview {
     if (key !== S.active) this.hooks.pieceActivated(key);
     const hit = this.layerAt(key, home);
     if (hit !== null && hit !== S.selected[S.active]) this.hooks.layerPicked(hit);
-    const layer = currentLayer();
+    const layer = shownLayer();
     if (layer) {
       this.drag = { layer, start: m, cx: layer.placement.cx, cy: layer.placement.cy, moved: false };
       this.canvas.style.cursor = 'grabbing';
@@ -163,7 +166,7 @@ export class Preview {
     this.drag = null;
     this.snapped = null;
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    const layer = currentLayer();
+    const layer = shownLayer();
     this.gesture = {
       layer, d0: Math.hypot(b.x - a.x, b.y - a.y) || 1, a0: Math.atan2(b.y - a.y, b.x - a.x),
       mid0: this.toMm(mid.x, mid.y), midPx: mid, pl: layer ? { ...layer.placement } : null,
@@ -247,7 +250,7 @@ export class Preview {
     const steps = -(e.deltaY || e.deltaX) / unit;
     if (!steps) return;
     const p = this.local(e);
-    const layer = currentLayer();
+    const layer = shownLayer();
     if (e.altKey || !layer) return this.zoomBy(1.15 ** steps, p);
     const { home } = this.pieceAt(this.toMm(p.x, p.y));
     const fine = e.shiftKey;
@@ -266,7 +269,7 @@ export class Preview {
   }
 
   onDbl(e) {
-    if (e.pointerType === 'touch') return;
+    if (e.pointerType === 'touch' || !shownLayer()) return;
     this.hooks.fill();
   }
 
@@ -468,5 +471,8 @@ export const isTyping = (e) => {
   const t = e.target;
   return t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
 };
+
+/** Whether the keys go into words or a number, where Ctrl+Z and Delete belong to the text. */
+export const typesText = (e) => isTyping(e) && e.target.tagName !== 'SELECT' && !/^(range|checkbox|radio|color|button|file)$/.test(e.target.type);
 
 export { offsetRR };

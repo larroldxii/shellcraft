@@ -49,6 +49,8 @@ class View(val s: Double, val tx: Double, val ty: Double) {
 class ViewState {
     var zoom by mutableFloatStateOf(1f); private set
     var pan by mutableStateOf(Offset.Zero); private set
+    /** Fingers move and zoom the view, not the selected picture. */
+    var moving by mutableStateOf(false)
     var size = Size.Zero
 
     /** The lines the picture being dragged has snapped to. */
@@ -102,7 +104,7 @@ internal fun layerAt(layers: List<Layer>, home: Pt, pictures: Map<String, Screen
 
 /**
  * The iPod with the design on it. Tap a picture to select it; one finger moves the selected picture (it snaps to lines), two move,
- * zoom and turn it together. With nothing selected they move and zoom the view.
+ * zoom and turn it together. With nothing selected that can be seen, or the view's Move button on, they move and zoom the view.
  */
 @Composable
 fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
@@ -113,12 +115,15 @@ fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
         modifier.fillMaxSize().clipToBounds().semantics { contentDescription = "Preview of the insert" }.pointerInput(ed, view) {
             awaitEachGesture {
                 val down = awaitFirstDown()
-                val m = view.view(ed.doc).toMm(down.position)
-                val (piece, home) = pieceAt(ed.doc.shapes, m)
-                if (piece != ed.now.active) ed.activate(piece)
-                layerAt(ed.doc.layers(piece), home, pictures)?.let { if (it != ed.now.index) ed.select(it) }
+                val looking = view.moving
+                if (!looking) {
+                    val m = view.view(ed.doc).toMm(down.position)
+                    val (piece, home) = pieceAt(ed.doc.shapes, m)
+                    if (piece != ed.now.active) ed.activate(piece)
+                    layerAt(ed.doc.layers(piece), home, pictures)?.let { if (it != ed.now.index) ed.select(it) }
+                }
 
-                val start = ed.now.layer?.placement
+                val start = ed.now.layer?.takeIf { it.visible && !looking }?.placement
                 val lines = snapLines(ed.doc, ed.now.active)
                 var moved = false
                 var pair: Pair<PointerId, PointerId>? = null
@@ -137,7 +142,7 @@ fun Preview(ed: Editor, view: ViewState, modifier: Modifier = Modifier) {
                         pair = on[0].id to on[1].id
                         a0 = on[0].position
                         b0 = on[1].position
-                        base = ed.now.layer?.placement
+                        base = if (start == null) null else ed.now.layer?.placement
                         last = (a0 + b0) / 2f
                     } else if (two != null) {
                         val a = on.firstOrNull { it.id == two.first }?.position

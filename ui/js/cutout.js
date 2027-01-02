@@ -75,11 +75,13 @@ function draw() {
 }
 
 async function show(preview) {
-  if (!st) return;
+  const mine = st;
+  if (!mine) return;
   if (preview) {
     const img = new Image();
     img.src = preview.url;
     await img.decode();
+    if (st !== mine) return;
     st.sticker = { img, x: preview.x, y: preview.y };
   } else st.sticker = null;
   draw();
@@ -92,6 +94,7 @@ const fmtMb = (bytes) => `${Math.round(bytes / 1e6)} MB`;
 
 /** Make sure a mode's models are here, downloading them after asking. Resolves true when ready. */
 async function ensureModels(kind, ask) {
+  const mine = st;
   const missing = kind === 'auto' ? st.autoMissing : st.tapMissing;
   if (!missing.length) return true;
   const what = kind === 'auto' ? 'Auto-select subject' : 'Tap to select';
@@ -100,26 +103,37 @@ async function ensureModels(kind, ask) {
     `<p><b>${what}</b> needs a one-time download of about <b>${fmtMb(total)}</b>.</p>
      <p>It runs on this computer afterwards: your pictures are never uploaded.</p>`,
     [['cancel', 'Not now'], ['go', 'Download', 'primary']]);
-  if (go !== 'go') return false;
+  if (go !== 'go' || st !== mine) return false;
   busy(`Downloading the ${what.toLowerCase()} model…`, 0);
   try {
     await invoke('cutout_download', { kind });
+    if (st !== mine) return false;
     if (kind === 'auto') st.autoMissing = []; else st.tapMissing = [];
     busy(null);
     return true;
   } catch (e) {
+    if (st !== mine) return false;
     busy(null);
     if (!String(e).includes('cancelled')) await ask('Download failed', `<p>${String(e)}</p><p>Check the internet connection and try again.</p>`, [['ok', 'OK', 'primary']]);
     return false;
   }
 }
 
+/** After work that outlived its window: the picture and models it was still using can go now. */
+function letGo() {
+  if (!st) invoke('cutout_end').catch(() => {});
+}
+
 let readyTap = null;
 /** Load the tap model and prepare the picture (once). */
 function prepareTap() {
   if (!readyTap) {
+    const mine = st;
     busy('Getting ready…');
-    readyTap = invoke('cutout_tap', { points: [], look: look() }).then(() => busy(null)).catch((e) => { readyTap = null; busy(null); throw e; });
+    readyTap = invoke('cutout_tap', { points: [], look: look() }).then(() => { if (st === mine) busy(null); }, (e) => {
+      if (st === mine) { readyTap = null; busy(null); }
+      throw e;
+    }).finally(letGo);
   }
   return readyTap;
 }
@@ -130,25 +144,32 @@ async function tapAt(e, ask) {
   const x = (e.clientX - r.left - st.fit.ox) / st.fit.k, y = (e.clientY - r.top - st.fit.oy) / st.fit.k;
   if (x < 0 || y < 0 || x >= st.pw || y >= st.ph) return;
   const keep = e.button !== 2 && $('coMode').dataset.mode !== 'remove';
+  const mine = st;
   if (!(await ensureModels('tap', ask))) return;
   try {
     await prepareTap();
+    if (st !== mine) return;
     if (st.fromAuto) { st.fromAuto = false; st.points = []; } // switching from auto-select to taps
     st.points.push([x, y, keep]);
     draw();
     busy('Selecting…');
-    await show(await invoke('cutout_tap', { points: st.points, look: look() }));
+    const p = await invoke('cutout_tap', { points: st.points, look: look() });
+    if (st !== mine) return letGo();
+    await show(p);
   } catch (err) {
+    if (st !== mine) return; // the window was closed meanwhile
     busy(null);
     ask('AI Cut-Out failed', `<p>${String(err)}</p>`, [['ok', 'OK', 'primary']]);
   }
 }
 
 async function refresh(clear = false) {
-  if (!st) return;
+  const mine = st;
+  if (!mine) return;
   try {
-    await show(await invoke('cutout_look', { look: look(), clear }));
-  } catch (e) { busy(null); }
+    const p = await invoke('cutout_look', { look: look(), clear });
+    if (st === mine) await show(p);
+  } catch (e) { if (st === mine) busy(null); }
 }
 
 /**
@@ -157,27 +178,36 @@ async function refresh(clear = false) {
  */
 export async function openCutout(layer, ask) {
   const dlg = $('cutout');
-  st = { points: [], sticker: null, tapMissing: [], autoMissing: [], fromAuto: false };
+  const mine = { points: [], sticker: null, tapMissing: [], autoMissing: [], fromAuto: false };
+  st = mine;
+  $('coCancel').onclick = close; // while the picture opens
   readyTap = null;
   dlg.classList.remove('hidden');
+  dlg.focus(); // Escape (handled with the app's other keys) cancels
   status('Opening the picture…');
   busy('Opening the picture…');
-  unlisten = await listen('cutout-download', (e) => {
+  const stop = await listen('cutout-download', (e) => {
+    if (st !== mine) return;
     const { done, total, name } = e.payload;
     if (total) busy(`Downloading ${name || 'model'}… ${fmtMb(done)} of ${fmtMb(total)}`, done / total);
   });
+  if (st !== mine) { stop(); return null; }
+  unlisten = stop;
   let start;
   try {
     start = await invoke('cutout_begin', { image: layer.image });
   } catch (e) {
+    if (st !== mine) return null;
     close();
     await ask('AI Cut-Out', `<p>Couldn't open this picture: ${String(e)}</p>`, [['ok', 'OK', 'primary']]);
     return null;
   }
+  if (st !== mine) { letGo(); return null; }
   Object.assign(st, { pw: start.pw, ph: start.ph, tapMissing: start.tap_missing, autoMissing: start.auto_missing });
   st.photo = new Image();
   st.photo.src = start.preview;
   await st.photo.decode();
+  if (st !== mine) return null;
   busy(null);
   draw();
   status('Tap the object you want to keep.');
@@ -194,10 +224,12 @@ export async function openCutout(layer, ask) {
       busy('Finding the subject…');
       try {
         const p = await invoke('cutout_auto', { look: look() });
+        if (st !== mine) return letGo();
         st.points = [];
         st.fromAuto = true;
         await show(p);
       } catch (e) {
+        if (st !== mine) return;
         busy(null);
         ask('AI Cut-Out failed', `<p>${String(e)}</p>`, [['ok', 'OK', 'primary']]);
       }
@@ -207,7 +239,15 @@ export async function openCutout(layer, ask) {
       draw();
       if (st.points.length) {
         busy('Selecting…');
-        await show(await invoke('cutout_tap', { points: st.points, look: look() }));
+        try {
+          const p = await invoke('cutout_tap', { points: st.points, look: look() });
+          if (st !== mine) return letGo();
+          await show(p);
+        } catch (e) {
+          if (st !== mine) return;
+          busy(null);
+          ask('AI Cut-Out failed', `<p>${String(e)}</p>`, [['ok', 'OK', 'primary']]);
+        }
       } else refresh(true);
     };
     $('coReset').onclick = () => { st.points = []; st.fromAuto = false; refresh(true); };
@@ -234,14 +274,14 @@ export async function openCutout(layer, ask) {
       busy('Making the sticker…');
       try {
         const done = await invoke('cutout_finish', { look: look(), name: `${layer.name} cut-out` });
+        if (st !== mine) return letGo();
         finish(done ? { ...done, hideOriginal: $('coHide').checked } : null);
       } catch (e) {
+        if (st !== mine) return;
         busy(null);
         ask('AI Cut-Out failed', `<p>${String(e)}</p>`, [['ok', 'OK', 'primary']]);
       }
     };
-    dlg.onkeydown = (e) => { if (e.key === 'Escape') finish(null); };
-    $('coAdd').focus();
     // For the self-test: tap a spot without a pointer.
     st.tap = (x, y, keep = true) => tapAt({ clientX: $('coCanvas').getBoundingClientRect().left + st.fit.ox + x * st.fit.k, clientY: $('coCanvas').getBoundingClientRect().top + st.fit.oy + y * st.fit.k, button: keep ? 0 : 2 }, ask);
   });
