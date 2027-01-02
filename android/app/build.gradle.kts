@@ -13,7 +13,7 @@ val keystore = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
-val version = "0.3.0"
+val version = "0.3.1"
 
 android {
     namespace = "com.shellcraft.studio"
