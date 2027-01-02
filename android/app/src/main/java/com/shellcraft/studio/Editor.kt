@@ -70,6 +70,8 @@ sealed interface Dialog {
     class Rename(val index: Int) : Dialog
     /** Pictures that will print blurry: [then] goes ahead anyway. */
     class Blurry(val items: List<Pair<String, Double>>, val then: () -> Unit) : Dialog
+    /** A layout that can't be cut properly: [then] goes ahead anyway. */
+    class Broken(val items: List<String>, val then: () -> Unit) : Dialog
     /** Add a text layer, or edit the selected one. */
     class Text(val edit: Boolean) : Dialog
     data object SaveFit : Dialog
@@ -370,21 +372,33 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- shape
 
-    /** Change the shape; if the insert's bottom picture was filling the old one, it fills the new one too. */
-    fun changeShape(f: (Document) -> Document) {
-        updateDoc { d ->
-            val n = f(d)
-            val bottom = d.layers(Piece.Panel).firstOrNull()
-            val img = bottom?.let { store[it.image] } ?: return@updateDoc n
-            val was = fitPlacement(img.width, img.height, bottom.placement, d.pieceArea(Piece.Panel), cover = true)
-            val pl = bottom.placement
-            val filled = abs(was.scale - pl.scale) < 1e-6 * was.scale && abs(was.cx - pl.cx) < 1e-3 && abs(was.cy - pl.cy) < 1e-3
-            if (!filled) return@updateDoc n
-            val again = bottom.copy(placement = fitPlacement(img.width, img.height, pl, n.pieceArea(Piece.Panel), cover = true))
-            n.withLayers(Piece.Panel, listOf(again) + n.layers(Piece.Panel).drop(1))
-        }
-        commit()
+    /** Whether the bottom picture of [p] exactly fills its piece. */
+    private fun fills(d: Document, p: Piece): Boolean {
+        val bottom = d.layers(p).firstOrNull() ?: return false
+        val img = store[bottom.image] ?: return false
+        val pl = bottom.placement
+        val was = fitPlacement(img.width, img.height, pl, d.pieceArea(p), cover = true)
+        return abs(was.scale - pl.scale) < 1e-6 * was.scale && abs(was.cx - pl.cx) < 1e-3 && abs(was.cy - pl.cy) < 1e-3
     }
+
+    /**
+     * Change the shape or its sizes, without an undo step yet. A piece's bottom picture that filled the old shape fills
+     * the new one too. "Old" is the last undo step, so passing through an impossible size while typing loses nothing.
+     */
+    fun reshape(f: (Document) -> Document) = updateDoc { d ->
+        Piece.entries.fold(f(d)) { n, p ->
+            val before = committed.doc.layers(p).firstOrNull()
+            val bottom = d.layers(p).firstOrNull()
+            val img = bottom?.let { store[it.image] }
+            val area = n.pieceArea(p)
+            if (img == null || before?.image != bottom.image || area.w <= 0 || area.h <= 0) return@fold n
+            if (!fills(d, p) && !(bottom.placement == before.placement && fills(committed.doc, p))) return@fold n
+            val again = bottom.copy(placement = fitPlacement(img.width, img.height, bottom.placement, area, cover = true))
+            n.withLayers(p, listOf(again) + n.layers(p).drop(1))
+        }
+    }
+
+    fun changeShape(f: (Document) -> Document) { reshape(f); commit() }
 
     fun saveFit(name: String) {
         val n = name.trim().take(60)
@@ -447,7 +461,7 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
                 val k = c.workScale
                 // Where the sticker's centre was in the picture (pixels from its centre), then on the iPod.
                 val at = pl.transform().apply((made.x + img.width / 2.0) / k - c.image.width / 2.0, (made.y + img.height / 2.0) / k - c.image.height / 2.0)
-                val sticker = Layer(name, img.id, pl.copy(cx = at.x, cy = at.y, scale = pl.scale / k))
+                val sticker = Layer(name, img.id, pl.copy(cx = at.x, cy = at.y, scale = pl.scale / k), adjust = src.adjust)
                 restack { l, i ->
                     if (hideOriginal) l[i] = l[i].copy(visible = false)
                     l.add(i + 1, sticker)
@@ -491,16 +505,21 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
     fun sheetCopies(i: Int, n: Int) { sheet = sheet.mapIndexed { j, s -> if (j == i) s.copy(copies = n.coerceIn(1, 12)) else s } }
     fun offSheet(i: Int) { sheet = sheet.filterIndexed { j, _ -> j != i } }
 
-    fun export(kind: ExportKind, evenBlurry: Boolean = false) {
+    fun export(kind: ExportKind, evenBlurry: Boolean = false, evenBroken: Boolean = false) {
         val art = kind == ExportKind.Pdf || kind == ExportKind.Png || kind == ExportKind.Print
         if (art && !doc.hasContent) {
             return say("Nothing to print yet: add a picture or choose a solid background first.", error = true)
+        }
+        if (!evenBroken) {
+            val others = if (kind == ExportKind.Pdf || kind == ExportKind.Print) sheet.flatMap { s -> s.doc.shapes.problems().map { "${s.name}: $it" } } else emptyList()
+            val items = doc.shapes.problems() + others
+            if (items.isNotEmpty()) { dialog = Dialog.Broken(items) { export(kind, evenBlurry, evenBroken = true) }; return }
         }
         if (!evenBlurry && (art || kind == ExportKind.Svg && prefs.svgArt)) {
             // Say so before ink is spent on it.
             val others = if (kind == ExportKind.Pdf || kind == ExportKind.Print) sheet.flatMap { s -> s.doc.blurry.map { "${it.first} (${s.name})" to it.second } } else emptyList()
             val items = doc.blurry + others
-            if (items.isNotEmpty()) { dialog = Dialog.Blurry(items) { export(kind, evenBlurry = true) }; return }
+            if (items.isNotEmpty()) { dialog = Dialog.Blurry(items) { export(kind, evenBlurry = true, evenBroken = true) }; return }
         }
         val d = doc
         val po = prefs.sheet
@@ -519,7 +538,7 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
                 out.mkdirs()
                 val note = file.outputStream().buffered().use { o ->
                     when (kind) {
-                        ExportKind.Png -> exportPng(d, store, dpi.toDouble(), if (po.guides) parseColor(po.guideColor) else null, po.mirror, o)
+                        ExportKind.Png -> exportPng(d, store, dpi.toDouble(), if (prefs.pngGuides) parseColor(po.guideColor) else null, po.mirror, o)
                             .let { (w, h) -> "$w × $h px at $dpi DPI" }
                         ExportKind.Svg -> "".also { exportSvg(d, store, prefs.svgArt && d.hasContent, po.mirror, po.guideColor, 300.0, File(out, "art.tmp"), o) }
                         else -> {
@@ -619,8 +638,8 @@ class Editor(private val app: Application) : AndroidViewModel(app) {
         for (id in l.doc.allLayers.map { it.image }.distinct()) store[id]?.let { loadPicture(it) }
         val ex = l.extras
         val look = ex["preview"].obj()
+        // The paper, copies and other print settings in the file stay there: this phone keeps its own.
         updatePrefs(prefs.copy(
-            print = PrintOptions.fromJson(ex["print"].obj(), prefs.print), pngDpi = ex.int("png_dpi", prefs.pngDpi), svgArt = ex.bool("svg_art", prefs.svgArt),
             look = look.str("look").takeIf { it == "clear" || it == "solid" } ?: prefs.look,
             wheelColor = look.str("wheel_color").takeIf { it == "white" || it == "black" } ?: prefs.wheelColor,
         ))

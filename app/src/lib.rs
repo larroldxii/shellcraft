@@ -227,6 +227,7 @@ async fn export(
     others: Vec<SheetDesign>,
     png_dpi: u32,
     svg_art: bool,
+    png_guides: bool,
     base: String,
     dir: Option<String>,
     to: Option<String>,
@@ -247,7 +248,7 @@ async fn export(
         let name = file_name(&out);
         Ok(match kind.as_str() {
             "png" => {
-                let guides = print.guides.then(|| Rgba::hex(&print.guide_color));
+                let guides = png_guides.then(|| Rgba::hex(&print.guide_color));
                 let (bytes, w, h) = raster::export_png(&doc, &store, png_dpi as f64, guides, print.mirror)?;
                 std::fs::write(&out, bytes)?;
                 format!("Saved {name} ({w} x {h} px at {png_dpi} DPI).")
@@ -702,7 +703,8 @@ fn reveal(path: String, open: bool) -> Res<()> {
         const NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = if open {
             let mut c = std::process::Command::new("cmd");
-            c.args(["/c", "start", "", &path]);
+            // Always quoted: cmd would take a bare & in the name as the end of it.
+            c.raw_arg(format!("/c start \"\" \"{path}\""));
             c
         } else {
             let mut c = std::process::Command::new("explorer");

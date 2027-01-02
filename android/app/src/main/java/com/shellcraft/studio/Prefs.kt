@@ -50,6 +50,7 @@ data class Prefs(
     val print: PrintOptions = PrintOptions(),
     val pngDpi: Int = 600,
     val svgArt: Boolean = true,
+    val pngGuides: Boolean = false,
     /** "clear" (see-through shell) or "solid". */
     val look: String = "clear",
     /** "white" or "black". */
@@ -71,7 +72,7 @@ data class Prefs(
     fun save(context: Context) {
         val out = ByteArrayOutputStream()
         JsonWriter(out).write(linkedMapOf(
-            "print" to print.toJson(), "png_dpi" to pngDpi, "svg_art" to svgArt, "look" to look, "wheel_color" to wheelColor,
+            "print" to print.toJson(), "png_dpi" to pngDpi, "svg_art" to svgArt, "png_guides" to pngGuides, "look" to look, "wheel_color" to wheelColor,
             "show_parts" to showParts, "show_bleed" to showBleed, "show_guides" to showGuides, "show_face" to showFace,
             "preset" to preset, "tab" to tab,
             "snap" to snap, "bar_mm" to barMm, "fits" to fits.map { it.toJson() },
@@ -86,7 +87,7 @@ data class Prefs(
             val m = runCatching { JsonReader(file(context).getString("prefs", "{}")!!.byteInputStream()).read().obj() }.getOrDefault(emptyMap())
             val d = Prefs()
             return Prefs(
-                PrintOptions.fromJson(m["print"].obj()), m.int("png_dpi", d.pngDpi), m.bool("svg_art", d.svgArt),
+                PrintOptions.fromJson(m["print"].obj()), m.int("png_dpi", d.pngDpi), m.bool("svg_art", d.svgArt), m.bool("png_guides", d.pngGuides),
                 m.str("look", d.look), m.str("wheel_color", d.wheelColor),
                 m.bool("show_parts", true), m.bool("show_bleed", true), m.bool("show_guides", true), m.bool("show_face", true),
                 m.str("preset"), m.int("tab", 0).coerceIn(0, 2),

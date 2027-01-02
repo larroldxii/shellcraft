@@ -203,3 +203,13 @@ fn projects_cannot_point_at_files() {
     let l = project::load(&serde_json::to_vec(&v).unwrap(), None, &store, &|_| None).unwrap();
     assert!(l.doc.stacks.panel.is_empty() && !l.missing.is_empty());
 }
+
+#[test]
+fn tiffs_become_pngs() {
+    let mut tiff = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(30, 20, image::Rgb([200, 80, 40])).write_to(&mut tiff, image::ImageFormat::Tiff).unwrap();
+    let (_, img) = ImageStore::default().add(tiff.into_inner(), "scan", "").unwrap();
+    assert_eq!((img.width, img.height), (30, 20));
+    assert_eq!(shellcraft_core::images::mime(&img.bytes), "image/png", "the page can't show a TIFF");
+    assert_eq!(shellcraft_core::images::decode(&img.bytes).unwrap().get_pixel(5, 5).0, [200, 80, 40, 255]);
+}

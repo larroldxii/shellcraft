@@ -179,8 +179,8 @@ fun ColumnScope.FitPane(ed: Editor) {
     val doc = ed.doc
     val g = doc.geometry
     val o = doc.options
-    fun options(f: (FitOptions) -> FitOptions) = ed.updateDoc { it.copy(options = f(it.options)) }
-    fun geometry(f: (Geometry) -> Geometry) = ed.updateDoc { it.copy(geometry = f(it.geometry)) }
+    fun options(f: (FitOptions) -> FitOptions) = ed.reshape { it.copy(options = f(it.options)) }
+    fun geometry(f: (Geometry) -> Geometry) = ed.reshape { it.copy(geometry = f(it.geometry)) }
     fun set(f: (FitOptions) -> FitOptions) = ed.changeShape { it.copy(options = f(it.options)) }
 
     Card("Shape") {
@@ -266,7 +266,7 @@ fun ColumnScope.PrintPane(ed: Editor, addProject: () -> Unit) {
         ed.sheet.forEachIndexed { i, s ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(s.name, Modifier.weight(1f), fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                NumberBox("Copies of ${s.name}", s.copies.toDouble(), Modifier.width(80.dp), "", 0, range = 1.0..12.0, done = {}) { ed.sheetCopies(i, it.toInt()) }
+                NumberBox("Copies of ${s.name}", s.copies.toDouble(), Modifier.width(104.dp), "", 0, range = 1.0..12.0, done = {}) { ed.sheetCopies(i, it.toInt()) }
                 IconBtn(Icons.trash, "Take ${s.name} off the sheet", { ed.offSheet(i) }, tint = Ink.red)
             }
         }
@@ -289,6 +289,7 @@ fun ColumnScope.PrintPane(ed: Editor, addProject: () -> Unit) {
             Btn("Export PNG", { ed.export(ExportKind.Png) }, Modifier.weight(1f), enabled = idle)
             Choice(listOf(300, 600, 1200).map { it to "$it DPI" }, prefs.pngDpi, Modifier.weight(1f), "PNG resolution") { ed.updatePrefs(prefs.copy(pngDpi = it)) }
         }
+        Check("Draw the cut lines on the PNG", prefs.pngGuides) { ed.updatePrefs(prefs.copy(pngGuides = it)) }
         Btn("Export SVG cut file", { ed.export(ExportKind.Svg) }, Modifier.fillMaxWidth(), enabled = idle)
         Check("Put the artwork in the SVG", prefs.svgArt) { ed.updatePrefs(prefs.copy(svgArt = it)) }
         Hint("Print the PDF at 100% / Actual size (not \"Fit to page\"). The 50 mm bar on the sheet must measure exactly 50 mm. Cutting machine? The PNG (artwork) and the SVG (cut lines) share the same canvas.")

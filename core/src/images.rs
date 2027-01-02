@@ -58,7 +58,13 @@ pub fn decode(bytes: &[u8]) -> Result<RgbaImage> {
 }
 
 impl ImageStore {
-    pub fn add(&self, bytes: Vec<u8>, name: &str, path: &str) -> Result<(String, Arc<StoredImage>)> {
+    /// Keep a picture. TIFFs become PNGs, which the page can show too.
+    pub fn add(&self, mut bytes: Vec<u8>, name: &str, path: &str) -> Result<(String, Arc<StoredImage>)> {
+        if matches!(image::guess_format(&bytes), Ok(image::ImageFormat::Tiff)) {
+            let mut png = Cursor::new(Vec::new());
+            decode(&bytes)?.write_to(&mut png, image::ImageFormat::Png)?;
+            bytes = png.into_inner();
+        }
         let (width, height) = probe(&bytes)?;
         let id = format!("i{}", self.next.fetch_add(1, Ordering::Relaxed) + 1);
         let img = Arc::new(StoredImage { name: name.to_string(), path: path.to_string(), bytes: Arc::new(bytes), width, height });
